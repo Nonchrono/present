@@ -6,9 +6,11 @@ use std::sync::{
     Arc, Mutex,
 };
 use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
-    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    tray::TrayIconBuilder,
     Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow,
 };
 
@@ -188,6 +190,38 @@ pub fn run() {
             let sep2 = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
 
+            #[cfg(target_os = "macos")]
+            let version_info = MenuItem::with_id(
+                app,
+                "version_info",
+                format!("선물 (present) v{}", env!("CARGO_PKG_VERSION")),
+                false,
+                None::<&str>,
+            )?;
+            #[cfg(target_os = "macos")]
+            let sep_ver = PredefinedMenuItem::separator(app)?;
+
+            #[cfg(target_os = "macos")]
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &version_info,
+                    &sep_ver,
+                    &char_submenu,
+                    &prop_submenu,
+                    &sep1,
+                    &jump_all,
+                    &toggle_pin,
+                    &toggle_click_through,
+                    &toggle_show,
+                    &reset_pos,
+                    &check_update,
+                    &sep2,
+                    &quit,
+                ],
+            )?;
+
+            #[cfg(not(target_os = "macos"))]
             let menu = Menu::with_items(
                 app,
                 &[
@@ -220,7 +254,7 @@ pub fn run() {
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
                 .tooltip("선물 (present)")
-                .show_menu_on_left_click(false)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
                 .on_menu_event(move |app, event| {
                     let id = event.id.as_ref();
                     match id {
@@ -322,8 +356,11 @@ pub fn run() {
                         }
                         _ => {}
                     }
-                })
-                .on_tray_icon_event(|tray, event| {
+                });
+
+            #[cfg(not(target_os = "macos"))]
+            {
+                tray_builder = tray_builder.on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -339,6 +376,7 @@ pub fn run() {
                         }
                     }
                 });
+            }
 
             if let Some(icon) = app.default_window_icon() {
                 tray_builder = tray_builder.icon(icon.clone());

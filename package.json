@@ -1,7 +1,7 @@
 {
   "name": "present",
   "private": true,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "선물 (present) - Chiikawa & Friends Santa Desktop Widget (Windows & macOS)",
   "type": "module",
   "scripts": {
