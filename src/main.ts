@@ -855,6 +855,15 @@ if (IS_TAURI) {
   void listen("tray-jump-all", () => {
     jumpAll();
   });
+
+  void listen<string>("tray-notify", (event) => {
+    const msg = event.payload;
+    const speaker = pets.find((p) => p.enabled) ?? pets[0];
+    if (speaker) {
+      speaker.say(msg);
+      speaker.triggerJump(1.0);
+    }
+  });
 }
 
 // --- Sync Interactive Hit-Test Rects to Rust for Full-Screen Click-Through ---

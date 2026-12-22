@@ -1,3 +1,5 @@
+mod updater;
+
 use serde::Deserialize;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -176,6 +178,13 @@ pub fn run() {
             )?;
             let toggle_show = MenuItem::with_id(app, "toggle_show", "위젯 보이기 / 숨기기", true, None::<&str>)?;
             let reset_pos = MenuItem::with_id(app, "reset_pos", "화면 크기 다시 맞추기", true, None::<&str>)?;
+            let check_update = MenuItem::with_id(
+                app,
+                "check_update",
+                format!("업데이트 확인 (v{})", env!("CARGO_PKG_VERSION")),
+                true,
+                None::<&str>,
+            )?;
             let sep2 = PredefinedMenuItem::separator(app)?;
             let quit = MenuItem::with_id(app, "quit", "종료", true, None::<&str>)?;
 
@@ -190,6 +199,7 @@ pub fn run() {
                     &toggle_click_through,
                     &toggle_show,
                     &reset_pos,
+                    &check_update,
                     &sep2,
                     &quit,
                 ],
@@ -304,6 +314,9 @@ pub fn run() {
                                 fit_window_to_screen(&w);
                             }
                         }
+                        "check_update" => {
+                            updater::check_and_apply_update(app.clone(), false);
+                        }
                         "quit" => {
                             app.exit(0);
                         }
@@ -332,6 +345,13 @@ pub fn run() {
             }
 
             tray_builder.build(app)?;
+
+            // Auto-check for updates silently 3 seconds after startup
+            let app_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                updater::check_and_apply_update(app_handle, true);
+            });
 
             Ok(())
         })

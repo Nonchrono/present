@@ -1,4 +1,4 @@
-name: Build Portable Executables (Windows & macOS)
+name: Build & Release Portable Executables (Windows & macOS)
 
 on:
   workflow_dispatch:
@@ -7,6 +7,9 @@ on:
       - main
     tags:
       - "v*"
+
+permissions:
+  contents: write
 
 jobs:
   build-windows-portable:
@@ -61,3 +64,41 @@ jobs:
         with:
           name: present-macos-universal-portable
           path: present-macos-universal.zip
+
+  publish-release:
+    needs: [build-windows-portable, build-macos-portable]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "Publishing release ${TAG}..."
+
+          # Create clean zip for Windows web downloads alongside raw present.exe for auto-updater
+          (cd artifacts/present-windows-x64-portable && zip -q ../present-windows-x64-portable.zip present.exe)
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              artifacts/present-windows-x64-portable/present.exe \
+              artifacts/present-windows-x64-portable.zip \
+              artifacts/present-macos-universal-portable/present-macos-universal.zip \
+              --clobber
+          else
+            gh release create "${TAG}" \
+              artifacts/present-windows-x64-portable/present.exe \
+              artifacts/present-windows-x64-portable.zip \
+              artifacts/present-macos-universal-portable/present-macos-universal.zip \
+              --title "선물 (present) ${TAG}" \
+              --notes "Windows (present.exe) & macOS Universal (present.app) 포터블 릴리즈입니다. 기존 앱은 실행 시 자동으로 업데이트됩니다." \
+              --latest
+          fi
