@@ -167,7 +167,7 @@ pub fn run() {
 
             let sep1 = PredefinedMenuItem::separator(app)?;
             let jump_all = MenuItem::with_id(app, "jump_all", "다 같이 점프!", true, None::<&str>)?;
-            let toggle_pin = CheckMenuItem::with_id(app, "toggle_pin", "항상 위에 고정", true, true, None::<&str>)?;
+            let toggle_pin = CheckMenuItem::with_id(app, "toggle_pin", "항상 위에 고정", true, false, None::<&str>)?;
             let toggle_click_through = CheckMenuItem::with_id(
                 app,
                 "toggle_click_through",
