@@ -24,17 +24,16 @@ jobs:
       - name: Build portable Windows .exe
         run: npx tauri build --no-bundle
 
-      - name: Package portable zip
+      - name: Prepare portable .exe
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release-win | Out-Null
           Copy-Item src-tauri/target/release/present.exe release-win/present.exe
-          Compress-Archive -Path release-win/present.exe -DestinationPath present-windows-x64-portable.zip -Force
 
       - uses: actions/upload-artifact@v4
         with:
           name: present-windows-x64-portable
-          path: present-windows-x64-portable.zip
+          path: release-win/present.exe
 
   build-macos-portable:
     runs-on: macos-latest
@@ -56,9 +55,9 @@ jobs:
       - name: Package portable .app.zip
         run: |
           APP_PATH="src-tauri/target/universal-apple-darwin/release/bundle/macos/present.app"
-          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" present-macos-universal-portable.zip
+          ditto -c -k --sequesterRsrc --keepParent "$APP_PATH" present-macos-universal.zip
 
       - uses: actions/upload-artifact@v4
         with:
           name: present-macos-universal-portable
-          path: present-macos-universal-portable.zip
+          path: present-macos-universal.zip
