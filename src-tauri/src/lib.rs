@@ -31,16 +31,17 @@ fn fit_window_to_screen(window: &WebviewWindow) {
         .or_else(|| window.primary_monitor().ok().flatten());
 
     if let Some(monitor) = monitor {
+        // Use work_area() so the overlay excludes the macOS Dock & Menu Bar and Windows Taskbar!
+        // Characters walking along the bottom of the window will sit cleanly right above the Dock.
+        let work = monitor.work_area();
         let scale = monitor.scale_factor();
-        let screen_w = monitor.size().width as f64 / scale;
-        let screen_h = monitor.size().height as f64 / scale;
-        let pos_x = monitor.position().x as f64 / scale;
-        let pos_y = monitor.position().y as f64 / scale;
+        let x = work.position.x as f64 / scale;
+        let y = work.position.y as f64 / scale;
+        let w = (work.size.width as f64 / scale).max(320.0);
+        let h = (work.size.height as f64 / scale).max(200.0);
 
-        // Slightly inset height by 1px on Windows to avoid DWM exclusive-fullscreen detection
-        let target_h = (screen_h - 1.0).max(200.0);
-        let _ = window.set_position(LogicalPosition::new(pos_x, pos_y));
-        let _ = window.set_size(LogicalSize::new(screen_w, target_h));
+        let _ = window.set_position(LogicalPosition::new(x, y));
+        let _ = window.set_size(LogicalSize::new(w, h));
     }
 }
 
@@ -135,6 +136,7 @@ pub fn run() {
             let char_usagi = CheckMenuItem::with_id(app, "char_usagi", "우사기", true, true, None::<&str>)?;
             let char_shisa = CheckMenuItem::with_id(app, "char_shisa", "시사", true, true, None::<&str>)?;
             let char_momonga = CheckMenuItem::with_id(app, "char_momonga", "모몽가", true, true, None::<&str>)?;
+            let char_kani = CheckMenuItem::with_id(app, "char_kani", "카니", true, true, None::<&str>)?;
 
             let char_submenu = Submenu::with_items(
                 app,
@@ -146,6 +148,7 @@ pub fn run() {
                     &char_usagi,
                     &char_shisa,
                     &char_momonga,
+                    &char_kani,
                 ],
             )?;
 
@@ -197,6 +200,7 @@ pub fn run() {
             let c_usagi = char_usagi.clone();
             let c_shisa = char_shisa.clone();
             let c_momonga = char_momonga.clone();
+            let c_kani = char_kani.clone();
             let p_tree = prop_tree.clone();
             let p_gifts = prop_gifts.clone();
             let p_snow = prop_snow.clone();
@@ -238,6 +242,12 @@ pub fn run() {
                             if let Some(w) = app.get_webview_window("main") {
                                 let enabled = c_momonga.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "momonga", "enabled": enabled }));
+                            }
+                        }
+                        "char_kani" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let enabled = c_kani.is_checked().unwrap_or(true);
+                                let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "kani", "enabled": enabled }));
                             }
                         }
                         "prop_tree" => {

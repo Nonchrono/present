@@ -13,7 +13,7 @@ async function safeInvoke(cmd: string, args?: Record<string, unknown>): Promise<
   }
 }
 
-type CharacterId = "chiikawa" | "hachiware" | "usagi" | "shisa" | "momonga";
+type CharacterId = "chiikawa" | "hachiware" | "usagi" | "shisa" | "momonga" | "kani";
 type PetState = "walk" | "idle" | "crouch" | "air" | "land" | "drag";
 
 interface CharacterSpec {
@@ -91,12 +91,24 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     scale: 1.04,
     quotes: ["날 귀여워해 줘!", "선물 전부 내 거야!", "봐봐, 나 귀엽지?"],
   },
+  {
+    id: "kani",
+    name: "카니",
+    spriteUrl: "/sprites/kani.png",
+    speed: 50,
+    jumpPower: 345,
+    gravity: 910,
+    jumpChance: 0.35,
+    scale: 1.01,
+    quotes: ["어서 오세요~!", "이 책 재밌어요!", "같이 놀아요~!"],
+  },
 ];
 
 const FRAME_SIZE = 256;
 const DRAW_SIZE = 122;
-// Bottom floor line right above the Windows taskbar / macOS Dock edge
-const FLOOR_MARGIN = 46;
+// Window is sized to monitor.work_area() (already excludes macOS Dock & Windows Taskbar),
+// so characters stand cleanly right above the Dock / Taskbar with a tiny margin!
+const FLOOR_MARGIN = 6;
 const SIDE_MARGIN = 18;
 
 interface Particle {
