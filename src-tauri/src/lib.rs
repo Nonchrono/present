@@ -8,10 +8,14 @@ use std::sync::{
 use std::time::Duration;
 #[cfg(not(target_os = "macos"))]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+#[cfg(target_os = "macos")]
+use tauri::{LogicalPosition, LogicalSize};
+#[cfg(not(target_os = "macos"))]
+use tauri::{PhysicalPosition, PhysicalSize};
 use tauri::{
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
     tray::TrayIconBuilder,
-    Emitter, LogicalPosition, LogicalSize, Manager, State, WebviewWindow,
+    AppHandle, Emitter, Manager, Monitor, State, WebviewWindow,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -22,31 +26,238 @@ struct HitRect {
     h: f64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MonitorKey {
+    name: Option<String>,
+    x: i32,
+    y: i32,
+    w: u32,
+    h: u32,
+}
+
+impl MonitorKey {
+    fn from_monitor(m: &Monitor) -> Self {
+        let pos = m.position();
+        let size = m.size();
+        Self {
+            name: m.name().cloned(),
+            x: pos.x,
+            y: pos.y,
+            w: size.width,
+            h: size.height,
+        }
+    }
+}
+
+type SelectedMonitorState = Arc<Mutex<Option<MonitorKey>>>;
+type MonitorMenuState = Arc<Mutex<Vec<(MonitorKey, CheckMenuItem<tauri::Wry>)>>>;
+
 struct AppState {
     hit_rects: Arc<Mutex<Vec<HitRect>>>,
     is_dragging: Arc<AtomicBool>,
 }
 
-fn fit_window_to_screen(window: &WebviewWindow) {
-    let monitor = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten());
+fn list_sorted_monitors(window: &WebviewWindow) -> Vec<Monitor> {
+    let mut monitors = window.available_monitors().unwrap_or_default();
+    monitors.sort_by(|a, b| {
+        #[cfg(target_os = "macos")]
+        let key_a = (
+            (a.position().x as f64 / a.scale_factor()).round() as i32,
+            (a.position().y as f64 / a.scale_factor()).round() as i32,
+            a.name().cloned().unwrap_or_default(),
+        );
+        #[cfg(target_os = "macos")]
+        let key_b = (
+            (b.position().x as f64 / b.scale_factor()).round() as i32,
+            (b.position().y as f64 / b.scale_factor()).round() as i32,
+            b.name().cloned().unwrap_or_default(),
+        );
 
-    if let Some(monitor) = monitor {
-        // Use work_area() so the overlay excludes the macOS Dock & Menu Bar and Windows Taskbar!
-        // Characters walking along the bottom of the window will sit cleanly right above the Dock.
-        let work = monitor.work_area();
+        #[cfg(not(target_os = "macos"))]
+        let key_a = (
+            a.position().x,
+            a.position().y,
+            a.name().cloned().unwrap_or_default(),
+        );
+        #[cfg(not(target_os = "macos"))]
+        let key_b = (
+            b.position().x,
+            b.position().y,
+            b.name().cloned().unwrap_or_default(),
+        );
+
+        key_a.cmp(&key_b)
+    });
+    monitors
+}
+
+fn format_monitor_label(idx: usize, m: &Monitor, is_primary: bool) -> String {
+    #[cfg(target_os = "macos")]
+    let (disp_w, disp_h) = {
+        let scale = m.scale_factor();
+        (
+            (m.size().width as f64 / scale).round() as u32,
+            (m.size().height as f64 / scale).round() as u32,
+        )
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (disp_w, disp_h) = (m.size().width, m.size().height);
+
+    if is_primary {
+        format!("화면 {} - 주 화면 ({}×{})", idx + 1, disp_w, disp_h)
+    } else {
+        format!("화면 {} ({}×{})", idx + 1, disp_w, disp_h)
+    }
+}
+
+fn fit_window_to_monitor(window: &WebviewWindow, monitor: &Monitor) {
+    // Use work_area() so the overlay excludes the macOS Dock & Menu Bar and Windows Taskbar!
+    // Characters walking along the bottom of the window will sit cleanly right above the Dock.
+    let work = monitor.work_area();
+
+    #[cfg(target_os = "macos")]
+    {
         let scale = monitor.scale_factor();
         let x = work.position.x as f64 / scale;
         let y = work.position.y as f64 / scale;
         let w = (work.size.width as f64 / scale).max(320.0);
         let h = (work.size.height as f64 / scale).max(200.0);
 
+        // Move to target monitor, resize, then anchor top-left (AppKit setContentSize anchors bottom-left).
         let _ = window.set_position(LogicalPosition::new(x, y));
         let _ = window.set_size(LogicalSize::new(w, h));
+        let _ = window.set_position(LogicalPosition::new(x, y));
     }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let x = work.position.x;
+        let y = work.position.y;
+        let w = work.size.width.max(320);
+        let h = work.size.height.max(200);
+
+        // Move first so the window enters the target monitor's DPI context, resize, then re-anchor position.
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+        let _ = window.set_size(PhysicalSize::new(w, h));
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
+}
+
+fn resolve_target_monitor(
+    window: &WebviewWindow,
+    selected_key: &Option<MonitorKey>,
+) -> Option<Monitor> {
+    let monitors = list_sorted_monitors(window);
+    if let Some(key) = selected_key {
+        if let Some(found) = monitors.iter().find(|m| MonitorKey::from_monitor(m) == *key) {
+            return Some(found.clone());
+        }
+    }
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .or_else(|| monitors.into_iter().next())
+}
+
+fn fit_window_to_selected_monitor(
+    window: &WebviewWindow,
+    selected_monitor: &SelectedMonitorState,
+) {
+    let key = selected_monitor.lock().ok().and_then(|g| g.clone());
+    if let Some(monitor) = resolve_target_monitor(window, &key) {
+        fit_window_to_monitor(window, &monitor);
+    }
+}
+
+fn clear_submenu(submenu: &Submenu<tauri::Wry>) {
+    if let Ok(items) = submenu.items() {
+        for _ in 0..items.len() {
+            let _ = submenu.remove_at(0);
+        }
+    }
+}
+
+fn rebuild_screen_submenu(
+    app: &AppHandle,
+    submenu: &Submenu<tauri::Wry>,
+    window: &WebviewWindow,
+    selected_monitor: &SelectedMonitorState,
+    monitor_items: &MonitorMenuState,
+) -> Vec<MonitorKey> {
+    let monitors = list_sorted_monitors(window);
+    let primary_key = window
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .map(|m| MonitorKey::from_monitor(&m));
+    let current_key = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| MonitorKey::from_monitor(&m));
+
+    let keys: Vec<MonitorKey> = monitors.iter().map(MonitorKey::from_monitor).collect();
+
+    let active_key = {
+        let mut sel = selected_monitor.lock().unwrap();
+        let valid = sel.as_ref().is_some_and(|k| keys.contains(k));
+        if !valid {
+            let fallback = current_key
+                .filter(|k| keys.contains(k))
+                .or_else(|| primary_key.clone().filter(|k| keys.contains(k)))
+                .or_else(|| keys.first().cloned());
+            *sel = fallback;
+        }
+        sel.clone()
+    };
+
+    clear_submenu(submenu);
+
+    let mut new_entries = Vec::with_capacity(monitors.len());
+    for (idx, m) in monitors.iter().enumerate() {
+        let key = MonitorKey::from_monitor(m);
+        let is_primary = primary_key.as_ref() == Some(&key);
+        let is_checked = active_key.as_ref() == Some(&key);
+        let label = format_monitor_label(idx, m, is_primary);
+        let id = format!("screen_select_{idx}");
+        if let Ok(item) = CheckMenuItem::with_id(app, id, label, true, is_checked, None::<&str>) {
+            let _ = submenu.append(&item);
+            new_entries.push((key, item));
+        }
+    }
+
+    if monitors.len() <= 1 {
+        if let Ok(hint) = MenuItem::with_id(
+            app,
+            "screen_single_hint",
+            "추가 화면이 연결되면 여기에 표시돼요",
+            false,
+            None::<&str>,
+        ) {
+            let _ = submenu.append(&hint);
+        }
+    }
+
+    if let Ok(sep) = PredefinedMenuItem::separator(app) {
+        let _ = submenu.append(&sep);
+    }
+    if let Ok(refresh) = MenuItem::with_id(
+        app,
+        "screen_refresh",
+        "화면 목록 새로고침",
+        true,
+        None::<&str>,
+    ) {
+        let _ = submenu.append(&refresh);
+    }
+
+    if let Ok(mut guard) = monitor_items.lock() {
+        *guard = new_entries;
+    }
+
+    keys
 }
 
 #[tauri::command]
@@ -62,6 +273,8 @@ pub fn run() {
     let hit_rects = Arc::new(Mutex::new(Vec::<HitRect>::new()));
     let locked_click_through = Arc::new(AtomicBool::new(false));
     let is_dragging = Arc::new(AtomicBool::new(false));
+    let selected_monitor: SelectedMonitorState = Arc::new(Mutex::new(None));
+    let monitor_items: MonitorMenuState = Arc::new(Mutex::new(Vec::new()));
 
     let state = AppState {
         hit_rects: hit_rects.clone(),
@@ -82,7 +295,7 @@ pub fn run() {
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
             if let Some(window) = app.get_webview_window("main") {
-                fit_window_to_screen(&window);
+                fit_window_to_selected_monitor(&window, &selected_monitor);
                 let _ = window.set_ignore_cursor_events(true);
 
                 // Background cursor hit-testing loop:
@@ -90,11 +303,32 @@ pub fn run() {
                 let win_for_poll = window.clone();
                 std::thread::spawn(move || {
                     let mut currently_ignoring = true;
+                    #[cfg(target_os = "macos")]
+                    let mut cached_primary_scale = win_for_poll
+                        .primary_monitor()
+                        .ok()
+                        .flatten()
+                        .map(|m| m.scale_factor())
+                        .unwrap_or(1.0);
+                    #[cfg(target_os = "macos")]
+                    let mut tick_count: u32 = 0;
+
                     loop {
                         std::thread::sleep(Duration::from_millis(32));
 
                         if !win_for_poll.is_visible().unwrap_or(false) {
                             continue;
+                        }
+
+                        #[cfg(target_os = "macos")]
+                        {
+                            tick_count = tick_count.wrapping_add(1);
+                            if tick_count % 32 == 0 {
+                                if let Some(primary) = win_for_poll.primary_monitor().ok().flatten()
+                                {
+                                    cached_primary_scale = primary.scale_factor();
+                                }
+                            }
                         }
 
                         let should_ignore = if poll_locked.load(Ordering::Relaxed) {
@@ -106,8 +340,18 @@ pub fn run() {
                             win_for_poll.outer_position(),
                             win_for_poll.scale_factor(),
                         ) {
-                            let lx = (cursor.x - win_pos.x as f64) / scale;
-                            let ly = (cursor.y - win_pos.y as f64) / scale;
+                            // On macOS, tao scales cursor_position() by primary_monitor().scale_factor()
+                            // while outer_position() uses the window's monitor scale_factor().
+                            #[cfg(target_os = "macos")]
+                            let (lx, ly) = (
+                                cursor.x / cached_primary_scale - win_pos.x as f64 / scale,
+                                cursor.y / cached_primary_scale - win_pos.y as f64 / scale,
+                            );
+                            #[cfg(not(target_os = "macos"))]
+                            let (lx, ly) = (
+                                (cursor.x - win_pos.x as f64) / scale,
+                                (cursor.y - win_pos.y as f64) / scale,
+                            );
 
                             let hit = poll_rects
                                 .lock()
@@ -167,6 +411,53 @@ pub fn run() {
                 &[&prop_tree, &prop_gifts, &prop_snow],
             )?;
 
+            let screen_submenu = Submenu::new(app, "화면 선택", true)?;
+            if let Some(window) = app.get_webview_window("main") {
+                let initial_keys = rebuild_screen_submenu(
+                    app.handle(),
+                    &screen_submenu,
+                    &window,
+                    &selected_monitor,
+                    &monitor_items,
+                );
+
+                // Watch for display hot-plug or layout changes every 3 seconds
+                let watch_app = app.handle().clone();
+                let watch_window = window.clone();
+                let watch_submenu = screen_submenu.clone();
+                let watch_selected = selected_monitor.clone();
+                let watch_items = monitor_items.clone();
+                std::thread::spawn(move || {
+                    let mut last_keys = initial_keys;
+                    loop {
+                        std::thread::sleep(Duration::from_secs(3));
+                        let current_keys: Vec<MonitorKey> = list_sorted_monitors(&watch_window)
+                            .iter()
+                            .map(MonitorKey::from_monitor)
+                            .collect();
+                        if current_keys != last_keys {
+                            last_keys = current_keys;
+                            let app_cb = watch_app.clone();
+                            let win_cb = watch_window.clone();
+                            let sub_cb = watch_submenu.clone();
+                            let sel_cb = watch_selected.clone();
+                            let items_cb = watch_items.clone();
+                            let _ = watch_app.run_on_main_thread(move || {
+                                let _ = rebuild_screen_submenu(
+                                    &app_cb,
+                                    &sub_cb,
+                                    &win_cb,
+                                    &sel_cb,
+                                    &items_cb,
+                                );
+                                fit_window_to_selected_monitor(&win_cb, &sel_cb);
+                                let _ = win_cb.emit("tray-monitor-changed", ());
+                            });
+                        }
+                    }
+                });
+            }
+
             let sep1 = PredefinedMenuItem::separator(app)?;
             let jump_all = MenuItem::with_id(app, "jump_all", "다 같이 점프!", true, None::<&str>)?;
             let toggle_pin = CheckMenuItem::with_id(app, "toggle_pin", "항상 위에 고정", true, false, None::<&str>)?;
@@ -209,6 +500,7 @@ pub fn run() {
                     &sep_ver,
                     &char_submenu,
                     &prop_submenu,
+                    &screen_submenu,
                     &sep1,
                     &jump_all,
                     &toggle_pin,
@@ -227,6 +519,7 @@ pub fn run() {
                 &[
                     &char_submenu,
                     &prop_submenu,
+                    &screen_submenu,
                     &sep1,
                     &jump_all,
                     &toggle_pin,
@@ -250,6 +543,9 @@ pub fn run() {
             let p_snow = prop_snow.clone();
             let pin_item = toggle_pin.clone();
             let click_item = toggle_click_through.clone();
+            let menu_screen_submenu = screen_submenu.clone();
+            let menu_selected_monitor = selected_monitor.clone();
+            let menu_monitor_items = monitor_items.clone();
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -312,6 +608,71 @@ pub fn run() {
                                 let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "snow", "enabled": enabled }));
                             }
                         }
+                        "screen_refresh" => {
+                            if let Some(w) = app.get_webview_window("main") {
+                                let keys = rebuild_screen_submenu(
+                                    app,
+                                    &menu_screen_submenu,
+                                    &w,
+                                    &menu_selected_monitor,
+                                    &menu_monitor_items,
+                                );
+                                fit_window_to_selected_monitor(&w, &menu_selected_monitor);
+                                let _ = w.emit("tray-monitor-changed", ());
+                                let _ = w.emit(
+                                    "tray-notify",
+                                    format!("연결된 화면 {}개를 확인했어요!", keys.len()),
+                                );
+                            }
+                        }
+                        id if id.starts_with("screen_select_") => {
+                            if let Ok(idx) = id.trim_start_matches("screen_select_").parse::<usize>()
+                            {
+                                let chosen_key = menu_monitor_items.lock().ok().and_then(|entries| {
+                                    let key = entries.get(idx).map(|(k, _)| k.clone());
+                                    if key.is_some() {
+                                        for (i, (_, item)) in entries.iter().enumerate() {
+                                            let _ = item.set_checked(i == idx);
+                                        }
+                                    }
+                                    key
+                                });
+
+                                if let Some(key) = chosen_key {
+                                    if let Ok(mut sel) = menu_selected_monitor.lock() {
+                                        *sel = Some(key.clone());
+                                    }
+                                    if let Some(w) = app.get_webview_window("main") {
+                                        let monitors = list_sorted_monitors(&w);
+                                        if let Some(target) = monitors
+                                            .iter()
+                                            .find(|m| MonitorKey::from_monitor(m) == key)
+                                        {
+                                            let _ = w.show();
+                                            fit_window_to_monitor(&w, target);
+                                            let _ = w.emit("tray-monitor-changed", ());
+                                            let _ = w.emit(
+                                                "tray-notify",
+                                                format!("{}번 화면으로 이동했어요!", idx + 1),
+                                            );
+                                        } else {
+                                            let _ = rebuild_screen_submenu(
+                                                app,
+                                                &menu_screen_submenu,
+                                                &w,
+                                                &menu_selected_monitor,
+                                                &menu_monitor_items,
+                                            );
+                                            fit_window_to_selected_monitor(
+                                                &w,
+                                                &menu_selected_monitor,
+                                            );
+                                            let _ = w.emit("tray-monitor-changed", ());
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         "jump_all" => {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.emit("tray-jump-all", ());
@@ -323,7 +684,7 @@ pub fn run() {
                                     let _ = w.hide();
                                 } else {
                                     let _ = w.show();
-                                    fit_window_to_screen(&w);
+                                    fit_window_to_selected_monitor(&w, &menu_selected_monitor);
                                 }
                             }
                         }
@@ -345,7 +706,15 @@ pub fn run() {
                         "reset_pos" => {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
-                                fit_window_to_screen(&w);
+                                let _ = rebuild_screen_submenu(
+                                    app,
+                                    &menu_screen_submenu,
+                                    &w,
+                                    &menu_selected_monitor,
+                                    &menu_monitor_items,
+                                );
+                                fit_window_to_selected_monitor(&w, &menu_selected_monitor);
+                                let _ = w.emit("tray-monitor-changed", ());
                             }
                         }
                         "check_update" => {
@@ -360,7 +729,8 @@ pub fn run() {
 
             #[cfg(not(target_os = "macos"))]
             {
-                tray_builder = tray_builder.on_tray_icon_event(|tray, event| {
+                let tray_selected_monitor = selected_monitor.clone();
+                tray_builder = tray_builder.on_tray_icon_event(move |tray, event| {
                     if let TrayIconEvent::Click {
                         button: MouseButton::Left,
                         button_state: MouseButtonState::Up,
@@ -371,7 +741,7 @@ pub fn run() {
                         if let Some(w) = app.get_webview_window("main") {
                             if !w.is_visible().unwrap_or(false) {
                                 let _ = w.show();
-                                fit_window_to_screen(&w);
+                                fit_window_to_selected_monitor(&w, &tray_selected_monitor);
                             }
                         }
                     }

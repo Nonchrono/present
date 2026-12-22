@@ -864,6 +864,18 @@ if (IS_TAURI) {
       speaker.triggerJump(1.0);
     }
   });
+
+  void listen("tray-monitor-changed", () => {
+    const syncAfterSwitch = () => {
+      resizeCanvas();
+      for (const flake of snowflakes) {
+        flake.x = Math.random() * stageWidth;
+        flake.y = Math.random() * stageHeight;
+      }
+    };
+    syncAfterSwitch();
+    setTimeout(syncAfterSwitch, 150);
+  });
 }
 
 // --- Sync Interactive Hit-Test Rects to Rust for Full-Screen Click-Through ---
