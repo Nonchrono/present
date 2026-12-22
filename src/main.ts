@@ -13,7 +13,7 @@ async function safeInvoke(cmd: string, args?: Record<string, unknown>): Promise<
   }
 }
 
-type CharacterId = "chiikawa" | "hachiware" | "usagi" | "shisa" | "momonga" | "kani";
+type CharacterId = "chiikawa" | "hachiware" | "usagi" | "shisa" | "momonga" | "kani" | "rakko";
 type PetState = "walk" | "idle" | "crouch" | "air" | "land" | "drag";
 
 interface CharacterSpec {
@@ -101,6 +101,17 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpChance: 0.35,
     scale: 1.01,
     quotes: ["어서 오세요~!", "이 책 재밌어요!", "같이 놀아요~!"],
+  },
+  {
+    id: "rakko",
+    name: "랏코",
+    spriteUrl: "/sprites/rakko.png",
+    speed: 58,
+    jumpPower: 385,
+    gravity: 930,
+    jumpChance: 0.36,
+    scale: 1.04,
+    quotes: ["일격에 끝내지.", "딸기 파르페... 최고군.", "긴장을 늦추지 마라!"],
   },
 ];
 
