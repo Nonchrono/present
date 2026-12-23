@@ -622,19 +622,21 @@ class Pet {
       ctx.fill();
       ctx.restore();
 
-      const drawY = floorY - size + hopY;
+      // Match Rap Usagi's body size to Santa Usagi (upright ears take ~19% of cell height)
+      const renderSize = this.state === "rap" ? size * 1.19 : size;
+      const drawY = floorY - renderSize + hopY;
       ctx.save();
-      ctx.translate(this.x, drawY + size / 2);
+      ctx.translate(this.x, drawY + renderSize / 2);
       ctx.drawImage(
         this.specialImage,
         col * FRAME_SIZE,
         row * FRAME_SIZE,
         FRAME_SIZE,
         FRAME_SIZE,
-        -size / 2,
-        -size / 2,
-        size,
-        size
+        -renderSize / 2,
+        -renderSize / 2,
+        renderSize,
+        renderSize
       );
       ctx.restore();
       return;
@@ -725,7 +727,8 @@ class Pet {
     const radius = 12;
 
     const size = this.drawSize;
-    const headTopY = floorY - this.heightAboveFloor - size * 0.86;
+    const headTopY =
+      floorY - this.heightAboveFloor - size * (this.state === "rap" ? 1.04 : 0.86);
 
     const cx = Math.max(bubbleW / 2 + 8, Math.min(canvasWidth - bubbleW / 2 - 8, this.x));
     const bubbleBottom = Math.max(bubbleH + 8, headTopY - 8);

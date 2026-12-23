@@ -1,6 +1,6 @@
 [package]
 name = "present"
-version = "1.0.9"
+version = "1.0.10"
 description = "선물 (present) - Santa Desktop Widget for Windows and macOS"
 authors = ["Widget"]
 edition = "2021"
