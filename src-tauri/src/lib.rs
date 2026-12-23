@@ -1,6 +1,8 @@
 mod updater;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -17,6 +19,7 @@ use tauri::{
     tray::TrayIconBuilder,
     AppHandle, Emitter, Manager, Monitor, State, WebviewWindow,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 
 #[derive(Debug, Clone, Deserialize)]
 struct HitRect {
@@ -55,6 +58,79 @@ type MonitorMenuState = Arc<Mutex<Vec<(MonitorKey, CheckMenuItem<tauri::Wry>)>>>
 struct AppState {
     hit_rects: Arc<Mutex<Vec<HitRect>>>,
     is_dragging: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppSettings {
+    #[serde(default = "default_autostart")]
+    autostart: bool,
+}
+
+fn default_autostart() -> bool {
+    true
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            autostart: default_autostart(),
+        }
+    }
+}
+
+fn settings_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|dir| dir.join("settings.json"))
+}
+
+fn load_settings(app: &AppHandle) -> AppSettings {
+    let Some(path) = settings_path(app) else {
+        return AppSettings::default();
+    };
+
+    if let Ok(content) = fs::read_to_string(&path) {
+        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&content) {
+            return parsed;
+        }
+    }
+
+    let defaults = AppSettings::default();
+    save_settings(app, &defaults);
+    defaults
+}
+
+fn save_settings(app: &AppHandle, settings: &AppSettings) {
+    let Some(path) = settings_path(app) else {
+        return;
+    };
+
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+
+    if let Ok(json) = serde_json::to_string_pretty(settings) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn sync_autostart_on_launch(app: &AppHandle) -> bool {
+    let settings = load_settings(app);
+    let autolaunch = app.autolaunch();
+
+    if settings.autostart {
+        // Re-enable on launch so portable builds moved to a new folder update their startup path.
+        if let Err(err) = autolaunch.enable() {
+            eprintln!("Failed to enable autostart: {err}");
+        }
+    } else if autolaunch.is_enabled().unwrap_or(false) {
+        if let Err(err) = autolaunch.disable() {
+            eprintln!("Failed to disable autostart: {err}");
+        }
+    }
+
+    autolaunch.is_enabled().unwrap_or(settings.autostart)
 }
 
 fn list_sorted_monitors(window: &WebviewWindow) -> Vec<Monitor> {
@@ -287,6 +363,10 @@ pub fn run() {
     let tray_locked = locked_click_through.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(state)
         .invoke_handler(tauri::generate_handler![update_hit_rects])
         .setup(move |app| {
@@ -377,6 +457,9 @@ pub fn run() {
                     }
                 });
             }
+
+            // Initialize auto-start (enabled by default, persisted in settings.json)
+            let autostart_enabled = sync_autostart_on_launch(app.handle());
 
             // --- Right-click menu on the `present` tray icon ---
             let char_chiikawa = CheckMenuItem::with_id(app, "char_chiikawa", "치이카와", true, true, None::<&str>)?;
@@ -471,6 +554,14 @@ pub fn run() {
                 false,
                 None::<&str>,
             )?;
+            let toggle_autostart = CheckMenuItem::with_id(
+                app,
+                "toggle_autostart",
+                "컴퓨터 시작 시 자동 실행",
+                true,
+                autostart_enabled,
+                None::<&str>,
+            )?;
             let toggle_show = MenuItem::with_id(app, "toggle_show", "위젯 보이기 / 숨기기", true, None::<&str>)?;
             let reset_pos = MenuItem::with_id(app, "reset_pos", "화면 크기 다시 맞추기", true, None::<&str>)?;
             let check_update = MenuItem::with_id(
@@ -507,6 +598,7 @@ pub fn run() {
                     &jump_all,
                     &toggle_pin,
                     &toggle_click_through,
+                    &toggle_autostart,
                     &toggle_show,
                     &reset_pos,
                     &check_update,
@@ -526,6 +618,7 @@ pub fn run() {
                     &jump_all,
                     &toggle_pin,
                     &toggle_click_through,
+                    &toggle_autostart,
                     &toggle_show,
                     &reset_pos,
                     &check_update,
@@ -546,6 +639,7 @@ pub fn run() {
             let p_snow = prop_snow.clone();
             let pin_item = toggle_pin.clone();
             let click_item = toggle_click_through.clone();
+            let autostart_item = toggle_autostart.clone();
             let menu_screen_submenu = screen_submenu.clone();
             let menu_selected_monitor = selected_monitor.clone();
             let menu_monitor_items = monitor_items.clone();
@@ -709,6 +803,37 @@ pub fn run() {
                             if let Some(w) = app.get_webview_window("main") {
                                 if checked {
                                     let _ = w.set_ignore_cursor_events(true);
+                                }
+                            }
+                        }
+                        "toggle_autostart" => {
+                            let desired = autostart_item.is_checked().unwrap_or(true);
+                            let autolaunch = app.autolaunch();
+                            let result = if desired {
+                                autolaunch.enable()
+                            } else {
+                                autolaunch.disable()
+                            };
+
+                            match result {
+                                Ok(()) => {
+                                    save_settings(app, &AppSettings { autostart: desired });
+                                    if let Some(w) = app.get_webview_window("main") {
+                                        let msg = if desired {
+                                            "자동 실행이 켜졌어요!"
+                                        } else {
+                                            "자동 실행이 꺼졌어요!"
+                                        };
+                                        let _ = w.emit("tray-notify", msg.to_string());
+                                    }
+                                }
+                                Err(err) => {
+                                    eprintln!("Failed to toggle autostart: {err}");
+                                    let actual = autolaunch.is_enabled().unwrap_or(!desired);
+                                    let _ = autostart_item.set_checked(actual);
+                                    if let Some(w) = app.get_webview_window("main") {
+                                        let _ = w.emit("tray-notify", "자동 실행 설정 변경 실패 :(".to_string());
+                                    }
                                 }
                             }
                         }
