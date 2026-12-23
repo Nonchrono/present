@@ -1,6 +1,7 @@
 mod updater;
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{
@@ -29,7 +30,7 @@ struct HitRect {
     h: f64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct MonitorKey {
     name: Option<String>,
     x: i32,
@@ -58,23 +59,92 @@ type MonitorMenuState = Arc<Mutex<Vec<(MonitorKey, CheckMenuItem<tauri::Wry>)>>>
 struct AppState {
     hit_rects: Arc<Mutex<Vec<HitRect>>>,
     is_dragging: Arc<AtomicBool>,
+    settings: Arc<Mutex<AppSettings>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PropPositions {
+    tree_x_ratio: f64,
+    gift_x_ratios: Vec<f64>,
+}
+
+const CHARACTER_IDS: [&str; 7] = [
+    "chiikawa",
+    "hachiware",
+    "usagi",
+    "shisa",
+    "momonga",
+    "kani",
+    "rakko",
+];
+const PROP_IDS: [&str; 3] = ["tree", "gifts", "snow"];
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_characters() -> HashMap<String, bool> {
+    CHARACTER_IDS
+        .iter()
+        .map(|&id| (id.to_string(), true))
+        .collect()
+}
+
+fn default_props() -> HashMap<String, bool> {
+    PROP_IDS.iter().map(|&id| (id.to_string(), true)).collect()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct AppSettings {
-    #[serde(default = "default_autostart")]
+    #[serde(default = "default_true")]
     autostart: bool,
-}
-
-fn default_autostart() -> bool {
-    true
+    #[serde(default)]
+    always_on_top: bool,
+    #[serde(default)]
+    click_through: bool,
+    #[serde(default)]
+    power_saver: bool,
+    #[serde(default)]
+    selected_monitor: Option<MonitorKey>,
+    #[serde(default = "default_characters")]
+    characters: HashMap<String, bool>,
+    #[serde(default = "default_props")]
+    props: HashMap<String, bool>,
+    #[serde(default)]
+    prop_positions: Option<PropPositions>,
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            autostart: default_autostart(),
+            autostart: true,
+            always_on_top: false,
+            click_through: false,
+            power_saver: false,
+            selected_monitor: None,
+            characters: default_characters(),
+            props: default_props(),
+            prop_positions: None,
         }
+    }
+}
+
+impl AppSettings {
+    fn normalize(&mut self) {
+        for id in CHARACTER_IDS {
+            self.characters.entry(id.to_string()).or_insert(true);
+        }
+        for id in PROP_IDS {
+            self.props.entry(id.to_string()).or_insert(true);
+        }
+    }
+
+    fn is_char_enabled(&self, id: &str) -> bool {
+        *self.characters.get(id).unwrap_or(&true)
+    }
+
+    fn is_prop_enabled(&self, id: &str) -> bool {
+        *self.props.get(id).unwrap_or(&true)
     }
 }
 
@@ -91,7 +161,8 @@ fn load_settings(app: &AppHandle) -> AppSettings {
     };
 
     if let Ok(content) = fs::read_to_string(&path) {
-        if let Ok(parsed) = serde_json::from_str::<AppSettings>(&content) {
+        if let Ok(mut parsed) = serde_json::from_str::<AppSettings>(&content) {
+            parsed.normalize();
             return parsed;
         }
     }
@@ -115,8 +186,17 @@ fn save_settings(app: &AppHandle, settings: &AppSettings) {
     }
 }
 
-fn sync_autostart_on_launch(app: &AppHandle) -> bool {
-    let settings = load_settings(app);
+fn update_settings<F>(app: &AppHandle, settings_state: &Arc<Mutex<AppSettings>>, mutate: F)
+where
+    F: FnOnce(&mut AppSettings),
+{
+    if let Ok(mut guard) = settings_state.lock() {
+        mutate(&mut guard);
+        save_settings(app, &guard);
+    }
+}
+
+fn sync_autostart_on_launch(app: &AppHandle, settings: &AppSettings) -> bool {
     let autolaunch = app.autolaunch();
 
     if settings.autostart {
@@ -344,6 +424,22 @@ fn update_hit_rects(state: State<'_, AppState>, rects: Vec<HitRect>, dragging: b
     }
 }
 
+#[tauri::command]
+fn get_initial_state(state: State<'_, AppState>) -> AppSettings {
+    state
+        .settings
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn save_prop_positions(app: AppHandle, state: State<'_, AppState>, positions: PropPositions) {
+    update_settings(&app, &state.settings, |s| {
+        s.prop_positions = Some(positions);
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hit_rects = Arc::new(Mutex::new(Vec::<HitRect>::new()));
@@ -351,31 +447,58 @@ pub fn run() {
     let is_dragging = Arc::new(AtomicBool::new(false));
     let selected_monitor: SelectedMonitorState = Arc::new(Mutex::new(None));
     let monitor_items: MonitorMenuState = Arc::new(Mutex::new(Vec::new()));
+    let settings_state = Arc::new(Mutex::new(AppSettings::default()));
 
     let state = AppState {
         hit_rects: hit_rects.clone(),
         is_dragging: is_dragging.clone(),
+        settings: settings_state.clone(),
     };
 
     let poll_rects = hit_rects.clone();
     let poll_locked = locked_click_through.clone();
     let poll_dragging = is_dragging.clone();
     let tray_locked = locked_click_through.clone();
+    let setup_settings = settings_state.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.emit("tray-visibility-changed", true);
+                let _ = w.emit("tray-notify", "이미 실행 중이에요!".to_string());
+            }
+        }))
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             None,
         ))
         .manage(state)
-        .invoke_handler(tauri::generate_handler![update_hit_rects])
+        .invoke_handler(tauri::generate_handler![
+            update_hit_rects,
+            get_initial_state,
+            save_prop_positions
+        ])
         .setup(move |app| {
             // On macOS, run as an Accessory app so it lives cleanly in the menu bar without cluttering the Dock
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
+            // Load persisted settings before window & tray initialization
+            let initial_settings = load_settings(app.handle());
+            if let Ok(mut guard) = setup_settings.lock() {
+                *guard = initial_settings.clone();
+            }
+            locked_click_through.store(initial_settings.click_through, Ordering::Relaxed);
+            if let Some(saved_mon) = initial_settings.selected_monitor.clone() {
+                if let Ok(mut sel) = selected_monitor.lock() {
+                    *sel = Some(saved_mon);
+                }
+            }
+
             if let Some(window) = app.get_webview_window("main") {
                 fit_window_to_selected_monitor(&window, &selected_monitor);
+                let _ = window.set_always_on_top(initial_settings.always_on_top);
                 let _ = window.set_ignore_cursor_events(true);
 
                 // Background cursor hit-testing loop:
@@ -394,11 +517,11 @@ pub fn run() {
                     let mut tick_count: u32 = 0;
 
                     loop {
-                        std::thread::sleep(Duration::from_millis(32));
-
                         if !win_for_poll.is_visible().unwrap_or(false) {
+                            std::thread::sleep(Duration::from_millis(250));
                             continue;
                         }
+                        std::thread::sleep(Duration::from_millis(32));
 
                         #[cfg(target_os = "macos")]
                         {
@@ -459,16 +582,16 @@ pub fn run() {
             }
 
             // Initialize auto-start (enabled by default, persisted in settings.json)
-            let autostart_enabled = sync_autostart_on_launch(app.handle());
+            let autostart_enabled = sync_autostart_on_launch(app.handle(), &initial_settings);
 
             // --- Right-click menu on the `present` tray icon ---
-            let char_chiikawa = CheckMenuItem::with_id(app, "char_chiikawa", "치이카와", true, true, None::<&str>)?;
-            let char_hachiware = CheckMenuItem::with_id(app, "char_hachiware", "하치와레", true, true, None::<&str>)?;
-            let char_usagi = CheckMenuItem::with_id(app, "char_usagi", "우사기", true, true, None::<&str>)?;
-            let char_shisa = CheckMenuItem::with_id(app, "char_shisa", "시사", true, true, None::<&str>)?;
-            let char_momonga = CheckMenuItem::with_id(app, "char_momonga", "모몽가", true, true, None::<&str>)?;
-            let char_kani = CheckMenuItem::with_id(app, "char_kani", "카니", true, true, None::<&str>)?;
-            let char_rakko = CheckMenuItem::with_id(app, "char_rakko", "랏코", true, true, None::<&str>)?;
+            let char_chiikawa = CheckMenuItem::with_id(app, "char_chiikawa", "치이카와", true, initial_settings.is_char_enabled("chiikawa"), None::<&str>)?;
+            let char_hachiware = CheckMenuItem::with_id(app, "char_hachiware", "하치와레", true, initial_settings.is_char_enabled("hachiware"), None::<&str>)?;
+            let char_usagi = CheckMenuItem::with_id(app, "char_usagi", "우사기", true, initial_settings.is_char_enabled("usagi"), None::<&str>)?;
+            let char_shisa = CheckMenuItem::with_id(app, "char_shisa", "시사", true, initial_settings.is_char_enabled("shisa"), None::<&str>)?;
+            let char_momonga = CheckMenuItem::with_id(app, "char_momonga", "모몽가", true, initial_settings.is_char_enabled("momonga"), None::<&str>)?;
+            let char_kani = CheckMenuItem::with_id(app, "char_kani", "카니", true, initial_settings.is_char_enabled("kani"), None::<&str>)?;
+            let char_rakko = CheckMenuItem::with_id(app, "char_rakko", "랏코", true, initial_settings.is_char_enabled("rakko"), None::<&str>)?;
 
             let char_submenu = Submenu::with_items(
                 app,
@@ -485,9 +608,9 @@ pub fn run() {
                 ],
             )?;
 
-            let prop_tree = CheckMenuItem::with_id(app, "prop_tree", "크리스마스 트리", true, true, None::<&str>)?;
-            let prop_gifts = CheckMenuItem::with_id(app, "prop_gifts", "선물 상자", true, true, None::<&str>)?;
-            let prop_snow = CheckMenuItem::with_id(app, "prop_snow", "눈 내리기", true, true, None::<&str>)?;
+            let prop_tree = CheckMenuItem::with_id(app, "prop_tree", "크리스마스 트리", true, initial_settings.is_prop_enabled("tree"), None::<&str>)?;
+            let prop_gifts = CheckMenuItem::with_id(app, "prop_gifts", "선물 상자", true, initial_settings.is_prop_enabled("gifts"), None::<&str>)?;
+            let prop_snow = CheckMenuItem::with_id(app, "prop_snow", "눈 내리기", true, initial_settings.is_prop_enabled("snow"), None::<&str>)?;
 
             let prop_submenu = Submenu::with_items(
                 app,
@@ -545,13 +668,28 @@ pub fn run() {
 
             let sep1 = PredefinedMenuItem::separator(app)?;
             let jump_all = MenuItem::with_id(app, "jump_all", "다 같이 점프!", true, None::<&str>)?;
-            let toggle_pin = CheckMenuItem::with_id(app, "toggle_pin", "항상 위에 고정", true, false, None::<&str>)?;
+            let toggle_pin = CheckMenuItem::with_id(
+                app,
+                "toggle_pin",
+                "항상 위에 고정",
+                true,
+                initial_settings.always_on_top,
+                None::<&str>,
+            )?;
             let toggle_click_through = CheckMenuItem::with_id(
                 app,
                 "toggle_click_through",
                 "클릭 통과 모드 (잠금)",
                 true,
-                false,
+                initial_settings.click_through,
+                None::<&str>,
+            )?;
+            let toggle_power_saver = CheckMenuItem::with_id(
+                app,
+                "toggle_power_saver",
+                "절전 모드 (30 FPS)",
+                true,
+                initial_settings.power_saver,
                 None::<&str>,
             )?;
             let toggle_autostart = CheckMenuItem::with_id(
@@ -598,6 +736,7 @@ pub fn run() {
                     &jump_all,
                     &toggle_pin,
                     &toggle_click_through,
+                    &toggle_power_saver,
                     &toggle_autostart,
                     &toggle_show,
                     &reset_pos,
@@ -618,6 +757,7 @@ pub fn run() {
                     &jump_all,
                     &toggle_pin,
                     &toggle_click_through,
+                    &toggle_power_saver,
                     &toggle_autostart,
                     &toggle_show,
                     &reset_pos,
@@ -639,10 +779,12 @@ pub fn run() {
             let p_snow = prop_snow.clone();
             let pin_item = toggle_pin.clone();
             let click_item = toggle_click_through.clone();
+            let power_saver_item = toggle_power_saver.clone();
             let autostart_item = toggle_autostart.clone();
             let menu_screen_submenu = screen_submenu.clone();
             let menu_selected_monitor = selected_monitor.clone();
             let menu_monitor_items = monitor_items.clone();
+            let menu_settings = setup_settings.clone();
 
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
@@ -652,62 +794,92 @@ pub fn run() {
                     let id = event.id.as_ref();
                     match id {
                         "char_chiikawa" => {
+                            let enabled = c_chiikawa.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("chiikawa".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_chiikawa.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "chiikawa", "enabled": enabled }));
                             }
                         }
                         "char_hachiware" => {
+                            let enabled = c_hachiware.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("hachiware".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_hachiware.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "hachiware", "enabled": enabled }));
                             }
                         }
                         "char_usagi" => {
+                            let enabled = c_usagi.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("usagi".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_usagi.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "usagi", "enabled": enabled }));
                             }
                         }
                         "char_shisa" => {
+                            let enabled = c_shisa.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("shisa".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_shisa.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "shisa", "enabled": enabled }));
                             }
                         }
                         "char_momonga" => {
+                            let enabled = c_momonga.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("momonga".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_momonga.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "momonga", "enabled": enabled }));
                             }
                         }
                         "char_kani" => {
+                            let enabled = c_kani.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("kani".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_kani.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "kani", "enabled": enabled }));
                             }
                         }
                         "char_rakko" => {
+                            let enabled = c_rakko.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.characters.insert("rakko".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = c_rakko.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-char", serde_json::json!({ "id": "rakko", "enabled": enabled }));
                             }
                         }
                         "prop_tree" => {
+                            let enabled = p_tree.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.props.insert("tree".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = p_tree.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "tree", "enabled": enabled }));
                             }
                         }
                         "prop_gifts" => {
+                            let enabled = p_gifts.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.props.insert("gifts".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = p_gifts.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "gifts", "enabled": enabled }));
                             }
                         }
                         "prop_snow" => {
+                            let enabled = p_snow.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.props.insert("snow".to_string(), enabled);
+                            });
                             if let Some(w) = app.get_webview_window("main") {
-                                let enabled = p_snow.is_checked().unwrap_or(true);
                                 let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "snow", "enabled": enabled }));
                             }
                         }
@@ -745,6 +917,9 @@ pub fn run() {
                                     if let Ok(mut sel) = menu_selected_monitor.lock() {
                                         *sel = Some(key.clone());
                                     }
+                                    update_settings(app, &menu_settings, |s| {
+                                        s.selected_monitor = Some(key.clone());
+                                    });
                                     if let Some(w) = app.get_webview_window("main") {
                                         let monitors = list_sorted_monitors(&w);
                                         if let Some(target) = monitors
@@ -752,6 +927,7 @@ pub fn run() {
                                             .find(|m| MonitorKey::from_monitor(m) == key)
                                         {
                                             let _ = w.show();
+                                            let _ = w.emit("tray-visibility-changed", true);
                                             fit_window_to_monitor(&w, target);
                                             let _ = w.emit("tray-monitor-changed", ());
                                             let _ = w.emit(
@@ -785,14 +961,19 @@ pub fn run() {
                             if let Some(w) = app.get_webview_window("main") {
                                 if w.is_visible().unwrap_or(true) {
                                     let _ = w.hide();
+                                    let _ = w.emit("tray-visibility-changed", false);
                                 } else {
                                     let _ = w.show();
+                                    let _ = w.emit("tray-visibility-changed", true);
                                     fit_window_to_selected_monitor(&w, &menu_selected_monitor);
                                 }
                             }
                         }
                         "toggle_pin" => {
                             let checked = pin_item.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.always_on_top = checked;
+                            });
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.set_always_on_top(checked);
                             }
@@ -800,10 +981,28 @@ pub fn run() {
                         "toggle_click_through" => {
                             let checked = click_item.is_checked().unwrap_or(false);
                             tray_locked.store(checked, Ordering::Relaxed);
+                            update_settings(app, &menu_settings, |s| {
+                                s.click_through = checked;
+                            });
                             if let Some(w) = app.get_webview_window("main") {
                                 if checked {
                                     let _ = w.set_ignore_cursor_events(true);
                                 }
+                            }
+                        }
+                        "toggle_power_saver" => {
+                            let checked = power_saver_item.is_checked().unwrap_or(false);
+                            update_settings(app, &menu_settings, |s| {
+                                s.power_saver = checked;
+                            });
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.emit("tray-power-saver", checked);
+                                let msg = if checked {
+                                    "절전 모드(30 FPS)가 켜졌어요!"
+                                } else {
+                                    "부드러운 모드(60 FPS)로 전환했어요!"
+                                };
+                                let _ = w.emit("tray-notify", msg.to_string());
                             }
                         }
                         "toggle_autostart" => {
@@ -817,7 +1016,9 @@ pub fn run() {
 
                             match result {
                                 Ok(()) => {
-                                    save_settings(app, &AppSettings { autostart: desired });
+                                    update_settings(app, &menu_settings, |s| {
+                                        s.autostart = desired;
+                                    });
                                     if let Some(w) = app.get_webview_window("main") {
                                         let msg = if desired {
                                             "자동 실행이 켜졌어요!"
@@ -840,6 +1041,7 @@ pub fn run() {
                         "reset_pos" => {
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.show();
+                                let _ = w.emit("tray-visibility-changed", true);
                                 let _ = rebuild_screen_submenu(
                                     app,
                                     &menu_screen_submenu,
@@ -875,6 +1077,7 @@ pub fn run() {
                         if let Some(w) = app.get_webview_window("main") {
                             if !w.is_visible().unwrap_or(false) {
                                 let _ = w.show();
+                                let _ = w.emit("tray-visibility-changed", true);
                                 fit_window_to_selected_monitor(&w, &tray_selected_monitor);
                             }
                         }

@@ -35,6 +35,18 @@ interface HitRect {
   h: number;
 }
 
+interface PropPositions {
+  tree_x_ratio: number;
+  gift_x_ratios: number[];
+}
+
+interface InitialSettings {
+  power_saver?: boolean;
+  characters?: Record<string, boolean>;
+  props?: Record<string, boolean>;
+  prop_positions?: PropPositions | null;
+}
+
 const CHARACTER_SPECS: CharacterSpec[] = [
   {
     id: "chiikawa",
@@ -808,8 +820,44 @@ function releaseDrag(): void {
     } else {
       prop.vx = Math.max(-280, Math.min(280, pointerVelX * 0.4));
       prop.vy = Math.max(-150, Math.min(260, pointerVelY * 0.3));
+      propPositionsDirty = true;
     }
   }
+}
+
+let propPositionsDirty = false;
+let savedPropRatios: PropPositions | null = null;
+
+function applyPropRatios(ratios: PropPositions): void {
+  if (stageWidth <= 0) return;
+  if (Number.isFinite(ratios.tree_x_ratio)) {
+    treeProp.x = Math.max(40, Math.min(stageWidth - 40, ratios.tree_x_ratio * stageWidth));
+  }
+  if (Array.isArray(ratios.gift_x_ratios)) {
+    giftProps.forEach((g, idx) => {
+      const r = ratios.gift_x_ratios[idx];
+      if (typeof r === "number" && Number.isFinite(r)) {
+        g.x = Math.max(30, Math.min(stageWidth - 30, r * stageWidth));
+      }
+    });
+  }
+}
+
+function flushPropPositionsIfSettled(): void {
+  if (!propPositionsDirty || !IS_TAURI || stageWidth <= 0) return;
+  const allProps = [treeProp, ...giftProps];
+  const anyMoving = allProps.some(
+    (p) => p.dragging || p.heightAboveFloor > 0 || Math.abs(p.vx) > 0.5 || Math.abs(p.vy) > 0.5
+  );
+  if (anyMoving) return;
+
+  propPositionsDirty = false;
+  const positions: PropPositions = {
+    tree_x_ratio: Math.max(0.02, Math.min(0.98, treeProp.x / stageWidth)),
+    gift_x_ratios: giftProps.map((g) => Math.max(0.02, Math.min(0.98, g.x / stageWidth))),
+  };
+  savedPropRatios = positions;
+  void safeInvoke("save_prop_positions", { positions });
 }
 
 canvas.addEventListener("pointerup", releaseDrag);
@@ -825,6 +873,11 @@ function jumpAll(): void {
     }, idx * 70);
   });
 }
+
+let targetFps = 60;
+let isPaused = false;
+let rafId: number | null = null;
+let lastRenderTime = 0;
 
 // --- Listen to `present` Tray Icon Right-Click Menu Events ---
 if (IS_TAURI) {
@@ -879,6 +932,9 @@ if (IS_TAURI) {
   void listen("tray-monitor-changed", () => {
     const syncAfterSwitch = () => {
       resizeCanvas();
+      if (savedPropRatios) {
+        applyPropRatios(savedPropRatios);
+      }
       for (const flake of snowflakes) {
         flake.x = Math.random() * stageWidth;
         flake.y = Math.random() * stageHeight;
@@ -887,6 +943,42 @@ if (IS_TAURI) {
     syncAfterSwitch();
     setTimeout(syncAfterSwitch, 150);
   });
+
+  void listen<boolean>("tray-visibility-changed", (event) => {
+    setPaused(!event.payload);
+  });
+
+  void listen<boolean>("tray-power-saver", (event) => {
+    targetFps = event.payload ? 30 : 60;
+  });
+
+  // Restore persisted settings (characters, props, prop positions, power saver FPS)
+  void (async () => {
+    try {
+      const initial = await invoke<InitialSettings>("get_initial_state");
+      if (initial.characters) {
+        for (const pet of pets) {
+          if (typeof initial.characters[pet.spec.id] === "boolean") {
+            pet.enabled = initial.characters[pet.spec.id];
+          }
+        }
+      }
+      if (initial.props) {
+        if (typeof initial.props.tree === "boolean") showTree = initial.props.tree;
+        if (typeof initial.props.gifts === "boolean") showGifts = initial.props.gifts;
+        if (typeof initial.props.snow === "boolean") showSnow = initial.props.snow;
+      }
+      if (typeof initial.power_saver === "boolean") {
+        targetFps = initial.power_saver ? 30 : 60;
+      }
+      if (initial.prop_positions) {
+        savedPropRatios = initial.prop_positions;
+        applyPropRatios(initial.prop_positions);
+      }
+    } catch (err) {
+      console.warn("Failed to load initial settings:", err);
+    }
+  })();
 }
 
 // --- Sync Interactive Hit-Test Rects to Rust for Full-Screen Click-Through ---
@@ -919,11 +1011,40 @@ function syncHitRects(now: number): void {
   });
 }
 
-// --- Main Render Loop ---
+// --- Main Render Loop (with Pause-on-Hide & FPS Cap) ---
 let lastTime = performance.now();
 let chatterCooldown = 2.0;
 
+function setPaused(paused: boolean): void {
+  if (isPaused === paused) return;
+  isPaused = paused;
+  if (paused) {
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+  } else {
+    lastTime = performance.now();
+    lastRenderTime = 0;
+    if (rafId === null) {
+      rafId = requestAnimationFrame(tick);
+    }
+  }
+}
+
 function tick(now: number): void {
+  if (isPaused) {
+    rafId = null;
+    return;
+  }
+
+  const minFrameInterval = 1000 / targetFps;
+  if (lastRenderTime > 0 && now - lastRenderTime < minFrameInterval - 1) {
+    rafId = requestAnimationFrame(tick);
+    return;
+  }
+  lastRenderTime = now;
+
   const dt = Math.min(0.05, (now - lastTime) / 1000);
   lastTime = now;
   const floorY = getFloorY();
@@ -1014,8 +1135,9 @@ function tick(now: number): void {
     ctx.restore();
   }
 
+  flushPropPositionsIfSettled();
   syncHitRects(now);
-  requestAnimationFrame(tick);
+  rafId = requestAnimationFrame(tick);
 }
 
-requestAnimationFrame(tick);
+rafId = requestAnimationFrame(tick);

@@ -87,18 +87,32 @@ jobs:
           # Create clean zip for Windows web downloads alongside raw present.exe for auto-updater
           (cd artifacts/present-windows-x64-portable && zip -q ../present-windows-x64-portable.zip present.exe)
 
+          # Extract release notes for the current version from CHANGELOG.md if present
+          NOTES_FILE="release-notes.md"
+          if [ -f CHANGELOG.md ] && grep -q "^## ${TAG}$" CHANGELOG.md; then
+            awk -v tag="## ${TAG}" '
+              $0 == tag { found=1; next }
+              found && /^## v/ { exit }
+              found { print }
+            ' CHANGELOG.md > "${NOTES_FILE}"
+            printf "\n---\nWindows (\`present.exe\`) & macOS Universal (\`present.app\`) 포터블 릴리즈입니다. 기존 앱은 실행 시 자동으로 업데이트됩니다.\n" >> "${NOTES_FILE}"
+          else
+            printf "Windows (\`present.exe\`) & macOS Universal (\`present.app\`) 포터블 릴리즈입니다. 기존 앱은 실행 시 자동으로 업데이트됩니다.\n" > "${NOTES_FILE}"
+          fi
+
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" \
               artifacts/present-windows-x64-portable/present.exe \
               artifacts/present-windows-x64-portable.zip \
               artifacts/present-macos-universal-portable/present-macos-universal.zip \
               --clobber
+            gh release edit "${TAG}" --notes-file "${NOTES_FILE}"
           else
             gh release create "${TAG}" \
               artifacts/present-windows-x64-portable/present.exe \
               artifacts/present-windows-x64-portable.zip \
               artifacts/present-macos-universal-portable/present-macos-universal.zip \
               --title "선물 (present) ${TAG}" \
-              --notes "Windows (present.exe) & macOS Universal (present.app) 포터블 릴리즈입니다. 기존 앱은 실행 시 자동으로 업데이트됩니다." \
+              --notes-file "${NOTES_FILE}" \
               --latest
           fi
