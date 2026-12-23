@@ -69,6 +69,8 @@ struct PropPositions {
     gift_x_ratios: Vec<f64>,
     #[serde(default)]
     parfait_x_ratio: Option<f64>,
+    #[serde(default)]
+    binyoyo_x_ratio: Option<f64>,
 }
 
 const CHARACTER_IDS: [&str; 7] = [
@@ -80,7 +82,7 @@ const CHARACTER_IDS: [&str; 7] = [
     "kani",
     "rakko",
 ];
-const PROP_IDS: [&str; 4] = ["tree", "gifts", "snow", "parfait"];
+const PROP_IDS: [&str; 5] = ["tree", "gifts", "snow", "parfait", "binyoyo"];
 
 fn default_true() -> bool {
     true
@@ -630,12 +632,14 @@ pub fn run() {
             let prop_tree = CheckMenuItem::with_id(app, "prop_tree", "크리스마스 트리", true, initial_settings.is_prop_enabled("tree"), None::<&str>)?;
             let prop_gifts = CheckMenuItem::with_id(app, "prop_gifts", "선물 상자", true, initial_settings.is_prop_enabled("gifts"), None::<&str>)?;
             let prop_parfait = CheckMenuItem::with_id(app, "prop_parfait", "딸기 파르페", true, initial_settings.is_prop_enabled("parfait"), None::<&str>)?;
+            let prop_binyoyo = CheckMenuItem::with_id(app, "prop_binyoyo", "빈요요", true, initial_settings.is_prop_enabled("binyoyo"), None::<&str>)?;
             let prop_snow = CheckMenuItem::with_id(app, "prop_snow", "눈 내리기", true, initial_settings.is_prop_enabled("snow"), None::<&str>)?;
 
             if let Ok(mut map) = setup_prop_items.lock() {
                 map.insert("tree".to_string(), prop_tree.clone());
                 map.insert("gifts".to_string(), prop_gifts.clone());
                 map.insert("parfait".to_string(), prop_parfait.clone());
+                map.insert("binyoyo".to_string(), prop_binyoyo.clone());
                 map.insert("snow".to_string(), prop_snow.clone());
             }
 
@@ -643,7 +647,7 @@ pub fn run() {
                 app,
                 "장식 선택",
                 true,
-                &[&prop_tree, &prop_gifts, &prop_parfait, &prop_snow],
+                &[&prop_tree, &prop_gifts, &prop_parfait, &prop_binyoyo, &prop_snow],
             )?;
 
             let screen_submenu = Submenu::new(app, "화면 선택", true)?;
@@ -804,6 +808,7 @@ pub fn run() {
             let p_tree = prop_tree.clone();
             let p_gifts = prop_gifts.clone();
             let p_parfait = prop_parfait.clone();
+            let p_binyoyo = prop_binyoyo.clone();
             let p_snow = prop_snow.clone();
             let pin_item = toggle_pin.clone();
             let click_item = toggle_click_through.clone();
@@ -909,6 +914,15 @@ pub fn run() {
                             });
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "parfait", "enabled": enabled }));
+                            }
+                        }
+                        "prop_binyoyo" => {
+                            let enabled = p_binyoyo.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.props.insert("binyoyo".to_string(), enabled);
+                            });
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "binyoyo", "enabled": enabled }));
                             }
                         }
                         "prop_snow" => {

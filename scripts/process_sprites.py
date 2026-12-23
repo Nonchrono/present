@@ -15,6 +15,7 @@ CHARACTERS = [
     ("kani", "kani_santa_spritesheet.jpg"),
     ("rakko", "rakko_santa_spritesheet.jpg"),
     ("rakko_parfait", "rakko_parfait_spritesheet.jpg"),
+    ("usagi_rap", "usagi_rap_spritesheet.jpg"),
 ]
 
 CELL_OUT = 256

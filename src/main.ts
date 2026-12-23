@@ -14,7 +14,7 @@ async function safeInvoke(cmd: string, args?: Record<string, unknown>): Promise<
 }
 
 type CharacterId = "chiikawa" | "hachiware" | "usagi" | "shisa" | "momonga" | "kani" | "rakko";
-type PetState = "walk" | "idle" | "crouch" | "air" | "land" | "drag" | "eat_parfait";
+type PetState = "walk" | "idle" | "crouch" | "air" | "land" | "drag" | "eat_parfait" | "rap";
 
 interface CharacterSpec {
   id: CharacterId;
@@ -40,6 +40,7 @@ interface PropPositions {
   tree_x_ratio: number;
   gift_x_ratios: number[];
   parfait_x_ratio?: number | null;
+  binyoyo_x_ratio?: number | null;
 }
 
 interface InitialSettings {
@@ -76,6 +77,7 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     id: "usagi",
     name: "우사기",
     spriteUrl: "/sprites/usagi.png",
+    specialSpriteUrl: "/sprites/usagi_rap.png",
     speed: 74,
     jumpPower: 430,
     gravity: 960,
@@ -157,9 +159,9 @@ interface Snowflake {
   phase: number;
 }
 
-// --- Static / Interactive Floor Props (Christmas Tree, Gift Boxes & Strawberry Parfait with Gravity!) ---
+// --- Static / Interactive Floor Props (Christmas Tree, Gift Boxes, Strawberry Parfait & Binyoyo with Gravity!) ---
 class FloorProp {
-  readonly kind: "tree" | "gift" | "parfait";
+  readonly kind: "tree" | "gift" | "parfait" | "binyoyo";
   image: HTMLImageElement;
   loaded = false;
   x: number;
@@ -169,7 +171,7 @@ class FloorProp {
   targetHeight: number;
   dragging = false;
 
-  constructor(kind: "tree" | "gift" | "parfait", src: string, initialX: number, targetHeight: number) {
+  constructor(kind: "tree" | "gift" | "parfait" | "binyoyo", src: string, initialX: number, targetHeight: number) {
     this.kind = kind;
     this.x = initialX;
     this.targetHeight = targetHeight;
@@ -289,6 +291,21 @@ const PARFAIT_SEQ: Array<[number, number, number]> = [
 ];
 const PARFAIT_TOTAL_DURATION = PARFAIT_SEQ.reduce((acc, [, , d]) => acc + d, 0);
 
+const RAP_SEQ: Array<[number, number, number]> = [
+  [0, 0, 0.45], // Cool beat nod
+  [0, 1, 0.48], // Shout rap gesture
+  [0, 2, 0.45], // Mic groove bounce
+  [0, 3, 0.55], // Signature jump rap ("Ura- yeah yeah!")
+  [1, 0, 0.42], // Low hip-hop crouch bounce
+  [1, 1, 0.55], // Cool sunglasses adjust
+  [1, 2, 0.55], // High energetic jump rap
+  [0, 1, 0.45], // Flow continuation
+  [0, 3, 0.55], // Second hype jump rap!
+  [1, 2, 0.5],  // Climax shout!
+  [1, 3, 0.7],  // Smooth landing pose
+];
+const RAP_TOTAL_DURATION = RAP_SEQ.reduce((acc, [, , d]) => acc + d, 0);
+
 // --- Characters with Real Floor Gravity ---
 class Pet {
   readonly spec: CharacterSpec;
@@ -372,7 +389,15 @@ class Pet {
   }
 
   triggerJump(boost = 1.0): void {
-    if (!this.enabled || this.state === "drag" || this.state === "air" || this.state === "eat_parfait") return;
+    if (
+      !this.enabled ||
+      this.state === "drag" ||
+      this.state === "air" ||
+      this.state === "eat_parfait" ||
+      this.state === "rap"
+    ) {
+      return;
+    }
     this.state = "crouch";
     this.stateTimer = 0.1;
     this.vy = this.spec.jumpPower * boost;
@@ -389,6 +414,19 @@ class Pet {
     this.specialElapsed = 0;
     this.specialSparkled = false;
     this.say("딸기 파르페... 최고군.");
+  }
+
+  startRapping(binyoyoX: number): void {
+    if (!this.enabled || !this.specialLoaded) return;
+    this.x = Math.max(SIDE_MARGIN + 56, Math.min(stageWidth - SIDE_MARGIN - 56, binyoyoX));
+    this.heightAboveFloor = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = 1;
+    this.state = "rap";
+    this.specialElapsed = 0;
+    this.specialSparkled = false;
+    this.say("우라- yeah yeah!");
   }
 
   containsPoint(px: number, py: number, floorY: number): boolean {
@@ -428,6 +466,21 @@ class Pet {
       if (this.specialElapsed >= PARFAIT_TOTAL_DURATION) {
         this.state = "idle";
         this.stateTimer = 0.8 + Math.random() * 0.8;
+      }
+      return;
+    }
+
+    if (this.state === "rap") {
+      this.x = Math.max(minX, Math.min(maxX, this.x));
+      this.specialElapsed += dt;
+      if (!this.specialSparkled && this.specialElapsed >= 2.4) {
+        this.specialSparkled = true;
+        this.say("야하!! 프리이~!");
+        spawnSparkles(this.x, getFloorY() - this.drawSize * 0.8, 6);
+      }
+      if (this.specialElapsed >= RAP_TOTAL_DURATION) {
+        this.state = "idle";
+        this.stateTimer = 0.7 + Math.random() * 0.7;
       }
       return;
     }
@@ -527,12 +580,17 @@ class Pet {
 
     const size = this.drawSize;
 
-    // Special eating-parfait animation for Rakko
-    if (this.state === "eat_parfait" && this.specialImage && this.specialLoaded) {
+    // Special eating-parfait animation for Rakko / rapping animation for Usagi
+    if (
+      (this.state === "eat_parfait" || this.state === "rap") &&
+      this.specialImage &&
+      this.specialLoaded
+    ) {
+      const seq = this.state === "rap" ? RAP_SEQ : PARFAIT_SEQ;
       let row = 1;
       let col = 3;
       let acc = 0;
-      for (const [r, c, dur] of PARFAIT_SEQ) {
+      for (const [r, c, dur] of seq) {
         acc += dur;
         if (this.specialElapsed < acc) {
           row = r;
@@ -541,14 +599,30 @@ class Pet {
         }
       }
 
+      // Add a lively hop on Usagi's jump-rap frames!
+      const hopY =
+        this.state === "rap" && ((row === 0 && col === 3) || (row === 1 && col === 2))
+          ? -14
+          : this.state === "rap"
+          ? Math.sin(this.specialElapsed * 14) * 2.5
+          : 0;
+
       ctx.save();
       ctx.fillStyle = "rgba(60, 35, 35, 0.15)";
       ctx.beginPath();
-      ctx.ellipse(this.x + 4, floorY - 4, size * 0.34, 5.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(
+        this.x + (this.state === "eat_parfait" ? 4 : 0),
+        floorY - 4,
+        size * (this.state === "eat_parfait" ? 0.34 : 0.28),
+        5.5,
+        0,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
       ctx.restore();
 
-      const drawY = floorY - size;
+      const drawY = floorY - size + hopY;
       ctx.save();
       ctx.translate(this.x, drawY + size / 2);
       ctx.drawImage(
@@ -719,10 +793,11 @@ function resizeCanvas(): void {
 resizeCanvas();
 window.addEventListener("resize", resizeCanvas);
 
-// Props: Christmas Tree, 3 Gift Boxes & Strawberry Parfait sitting on the bottom floor
+// Props: Christmas Tree, 3 Gift Boxes, Strawberry Parfait & Binyoyo sitting on the bottom floor
 let showTree = true;
 let showGifts = true;
 let showParfait = true;
+let showBinyoyo = true;
 let showSnow = true;
 
 const treeProp = new FloorProp("tree", "/props/tree.png", Math.max(160, stageWidth - 150), 215);
@@ -732,6 +807,7 @@ const giftProps: FloorProp[] = [
   new FloorProp("gift", "/props/gift_3.png", Math.max(210, stageWidth - 65), 56),
 ];
 const parfaitProp = new FloorProp("parfait", "/props/parfait.png", Math.max(120, stageWidth * 0.25), 76);
+const binyoyoProp = new FloorProp("binyoyo", "/props/binyoyo.png", Math.max(190, stageWidth * 0.42), 36);
 
 // Characters standing on the bottom floor
 const pets: Pet[] = CHARACTER_SPECS.map((spec, idx) => {
@@ -806,6 +882,20 @@ canvas.addEventListener("pointerdown", (e) => {
       canvas.setPointerCapture(e.pointerId);
       return;
     }
+  }
+
+  // Check Binyoyo
+  if (showBinyoyo && binyoyoProp.containsPoint(px, py, floorY)) {
+    draggedProp = binyoyoProp;
+    dragStartX = px;
+    dragStartY = py;
+    lastPointerX = px;
+    lastPointerY = py;
+    pointerVelX = 0;
+    pointerVelY = 0;
+    didDragMove = false;
+    canvas.setPointerCapture(e.pointerId);
+    return;
   }
 
   // Check Strawberry Parfait
@@ -955,11 +1045,14 @@ function applyPropRatios(ratios: PropPositions): void {
   if (typeof ratios.parfait_x_ratio === "number" && Number.isFinite(ratios.parfait_x_ratio)) {
     parfaitProp.x = Math.max(40, Math.min(stageWidth - 40, ratios.parfait_x_ratio * stageWidth));
   }
+  if (typeof ratios.binyoyo_x_ratio === "number" && Number.isFinite(ratios.binyoyo_x_ratio)) {
+    binyoyoProp.x = Math.max(40, Math.min(stageWidth - 40, ratios.binyoyo_x_ratio * stageWidth));
+  }
 }
 
 function flushPropPositionsIfSettled(): void {
   if (!propPositionsDirty || !IS_TAURI || stageWidth <= 0) return;
-  const allProps = [treeProp, parfaitProp, ...giftProps];
+  const allProps = [treeProp, parfaitProp, binyoyoProp, ...giftProps];
   const anyMoving = allProps.some(
     (p) => p.dragging || p.heightAboveFloor > 0 || Math.abs(p.vx) > 0.5 || Math.abs(p.vy) > 0.5
   );
@@ -970,6 +1063,7 @@ function flushPropPositionsIfSettled(): void {
     tree_x_ratio: Math.max(0.02, Math.min(0.98, treeProp.x / stageWidth)),
     gift_x_ratios: giftProps.map((g) => Math.max(0.02, Math.min(0.98, g.x / stageWidth))),
     parfait_x_ratio: Math.max(0.02, Math.min(0.98, parfaitProp.x / stageWidth)),
+    binyoyo_x_ratio: Math.max(0.02, Math.min(0.98, binyoyoProp.x / stageWidth)),
   };
   savedPropRatios = positions;
   void safeInvoke("save_prop_positions", { positions });
@@ -1010,7 +1104,7 @@ if (IS_TAURI) {
     }
   });
 
-  void listen<{ id: "tree" | "gifts" | "parfait" | "snow"; enabled: boolean }>("tray-toggle-prop", (event) => {
+  void listen<{ id: "tree" | "gifts" | "parfait" | "binyoyo" | "snow"; enabled: boolean }>("tray-toggle-prop", (event) => {
     const { id, enabled } = event.payload;
     if (id === "tree") {
       showTree = enabled;
@@ -1032,6 +1126,13 @@ if (IS_TAURI) {
         parfaitProp.heightAboveFloor = 130;
         parfaitProp.vy = 0;
         parfaitProp.vx = 0;
+      }
+    } else if (id === "binyoyo") {
+      showBinyoyo = enabled;
+      if (enabled) {
+        binyoyoProp.heightAboveFloor = 130;
+        binyoyoProp.vy = 0;
+        binyoyoProp.vx = 0;
       }
     } else if (id === "snow") {
       showSnow = enabled;
@@ -1089,6 +1190,7 @@ if (IS_TAURI) {
         if (typeof initial.props.tree === "boolean") showTree = initial.props.tree;
         if (typeof initial.props.gifts === "boolean") showGifts = initial.props.gifts;
         if (typeof initial.props.parfait === "boolean") showParfait = initial.props.parfait;
+        if (typeof initial.props.binyoyo === "boolean") showBinyoyo = initial.props.binyoyo;
         if (typeof initial.props.snow === "boolean") showSnow = initial.props.snow;
       }
       if (typeof initial.power_saver === "boolean") {
@@ -1124,6 +1226,9 @@ function syncHitRects(now: number): void {
   }
   if (showParfait && parfaitProp.loaded) {
     rects.push(parfaitProp.getHitRect(floorY));
+  }
+  if (showBinyoyo && binyoyoProp.loaded) {
+    rects.push(binyoyoProp.getHitRect(floorY));
   }
   for (const pet of pets) {
     if (pet.enabled) {
@@ -1232,6 +1337,12 @@ function tick(now: number): void {
     parfaitProp.draw(ctx, floorY);
   }
 
+  // Draw Binyoyo on the bottom floor
+  if (showBinyoyo) {
+    binyoyoProp.update(dt, stageWidth);
+    binyoyoProp.draw(ctx, floorY);
+  }
+
   // Update & draw characters on the bottom floor with gravity
   for (const pet of pets) {
     pet.update(dt, stageWidth);
@@ -1253,6 +1364,25 @@ function tick(now: number): void {
       void safeInvoke("set_prop_enabled", { id: "parfait", enabled: false });
       rakko.startEatingParfait(parfaitProp.x);
       spawnSparkles(parfaitProp.x, floorY - 60, 5);
+    }
+  }
+
+  // If Usagi touches Binyoyo on the floor, pick it up & play his sunglasses rap motion!
+  if (showBinyoyo && binyoyoProp.loaded && !binyoyoProp.dragging && binyoyoProp.heightAboveFloor <= 4) {
+    const usagi = pets.find((p) => p.spec.id === "usagi");
+    if (
+      usagi &&
+      usagi.enabled &&
+      usagi.specialLoaded &&
+      usagi.state !== "drag" &&
+      usagi.state !== "rap" &&
+      usagi.heightAboveFloor <= 12 &&
+      Math.abs(usagi.x - binyoyoProp.x) <= 44
+    ) {
+      showBinyoyo = false;
+      void safeInvoke("set_prop_enabled", { id: "binyoyo", enabled: false });
+      usagi.startRapping(binyoyoProp.x);
+      spawnSparkles(binyoyoProp.x, floorY - 65, 6);
     }
   }
   const drawOrder = [...pets].sort((a, b) => a.heightAboveFloor - b.heightAboveFloor);
