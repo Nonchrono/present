@@ -14,12 +14,13 @@ async function safeInvoke(cmd: string, args?: Record<string, unknown>): Promise<
 }
 
 type CharacterId = "chiikawa" | "hachiware" | "usagi" | "shisa" | "momonga" | "kani" | "rakko";
-type PetState = "walk" | "idle" | "crouch" | "air" | "land" | "drag";
+type PetState = "walk" | "idle" | "crouch" | "air" | "land" | "drag" | "eat_parfait";
 
 interface CharacterSpec {
   id: CharacterId;
   name: string;
   spriteUrl: string;
+  specialSpriteUrl?: string;
   speed: number;
   jumpPower: number;
   gravity: number;
@@ -38,6 +39,7 @@ interface HitRect {
 interface PropPositions {
   tree_x_ratio: number;
   gift_x_ratios: number[];
+  parfait_x_ratio?: number | null;
 }
 
 interface InitialSettings {
@@ -118,6 +120,7 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     id: "rakko",
     name: "랏코",
     spriteUrl: "/sprites/rakko.png",
+    specialSpriteUrl: "/sprites/rakko_parfait.png",
     speed: 58,
     jumpPower: 385,
     gravity: 930,
@@ -154,9 +157,9 @@ interface Snowflake {
   phase: number;
 }
 
-// --- Static / Interactive Floor Props (Christmas Tree & Gift Boxes with Gravity!) ---
+// --- Static / Interactive Floor Props (Christmas Tree, Gift Boxes & Strawberry Parfait with Gravity!) ---
 class FloorProp {
-  readonly kind: "tree" | "gift";
+  readonly kind: "tree" | "gift" | "parfait";
   image: HTMLImageElement;
   loaded = false;
   x: number;
@@ -166,7 +169,7 @@ class FloorProp {
   targetHeight: number;
   dragging = false;
 
-  constructor(kind: "tree" | "gift", src: string, initialX: number, targetHeight: number) {
+  constructor(kind: "tree" | "gift" | "parfait", src: string, initialX: number, targetHeight: number) {
     this.kind = kind;
     this.x = initialX;
     this.targetHeight = targetHeight;
@@ -272,11 +275,27 @@ class FloorProp {
   }
 }
 
+const PARFAIT_SEQ: Array<[number, number, number]> = [
+  [0, 0, 0.7],  // Staring seriously at the parfait
+  [0, 1, 0.55], // Scooping a bite
+  [0, 2, 0.6],  // Chewing with puffed cheeks
+  [0, 3, 0.75], // Savoring with cream dot by mouth
+  [1, 0, 0.7],  // Signature blissful cheek-squishing expression!
+  [1, 1, 0.45], // Tilt left rubbing cheeks
+  [1, 2, 0.45], // Tilt right rubbing cheeks
+  [1, 1, 0.45], // Tilt left again
+  [1, 2, 0.45], // Tilt right again
+  [1, 3, 0.85], // Satisfied smile
+];
+const PARFAIT_TOTAL_DURATION = PARFAIT_SEQ.reduce((acc, [, , d]) => acc + d, 0);
+
 // --- Characters with Real Floor Gravity ---
 class Pet {
   readonly spec: CharacterSpec;
   image: HTMLImageElement;
   loaded = false;
+  specialImage: HTMLImageElement | null = null;
+  specialLoaded = false;
   enabled = true;
 
   x: number;
@@ -289,6 +308,8 @@ class Pet {
   stateTimer = 0;
   animTime = 0;
   walkFrame = 0;
+  specialElapsed = 0;
+  specialSparkled = false;
 
   speechText: string | null = null;
   speechTimer = 0;
@@ -307,6 +328,14 @@ class Pet {
       this.loaded = true;
     };
     this.image.src = spec.spriteUrl;
+
+    if (spec.specialSpriteUrl) {
+      this.specialImage = new Image();
+      this.specialImage.onload = () => {
+        this.specialLoaded = true;
+      };
+      this.specialImage.src = spec.specialSpriteUrl;
+    }
   }
 
   get drawSize(): number {
@@ -343,10 +372,23 @@ class Pet {
   }
 
   triggerJump(boost = 1.0): void {
-    if (!this.enabled || this.state === "drag" || this.state === "air") return;
+    if (!this.enabled || this.state === "drag" || this.state === "air" || this.state === "eat_parfait") return;
     this.state = "crouch";
     this.stateTimer = 0.1;
     this.vy = this.spec.jumpPower * boost;
+  }
+
+  startEatingParfait(parfaitX: number): void {
+    if (!this.enabled || !this.specialLoaded) return;
+    this.x = Math.max(SIDE_MARGIN + 56, Math.min(stageWidth - SIDE_MARGIN - 56, parfaitX - 14));
+    this.heightAboveFloor = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = 1;
+    this.state = "eat_parfait";
+    this.specialElapsed = 0;
+    this.specialSparkled = false;
+    this.say("딸기 파르페... 최고군.");
   }
 
   containsPoint(px: number, py: number, floorY: number): boolean {
@@ -373,6 +415,20 @@ class Pet {
 
     if (this.state === "drag") {
       this.x = Math.max(minX, Math.min(maxX, this.x));
+      return;
+    }
+
+    if (this.state === "eat_parfait") {
+      this.x = Math.max(minX, Math.min(maxX, this.x));
+      this.specialElapsed += dt;
+      if (!this.specialSparkled && this.specialElapsed >= 2.6) {
+        this.specialSparkled = true;
+        spawnSparkles(this.x + 12, getFloorY() - this.drawSize * 0.72, 6);
+      }
+      if (this.specialElapsed >= PARFAIT_TOTAL_DURATION) {
+        this.state = "idle";
+        this.stateTimer = 0.8 + Math.random() * 0.8;
+      }
       return;
     }
 
@@ -470,6 +526,45 @@ class Pet {
     if (!this.enabled || !this.loaded) return;
 
     const size = this.drawSize;
+
+    // Special eating-parfait animation for Rakko
+    if (this.state === "eat_parfait" && this.specialImage && this.specialLoaded) {
+      let row = 1;
+      let col = 3;
+      let acc = 0;
+      for (const [r, c, dur] of PARFAIT_SEQ) {
+        acc += dur;
+        if (this.specialElapsed < acc) {
+          row = r;
+          col = c;
+          break;
+        }
+      }
+
+      ctx.save();
+      ctx.fillStyle = "rgba(60, 35, 35, 0.15)";
+      ctx.beginPath();
+      ctx.ellipse(this.x + 4, floorY - 4, size * 0.34, 5.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      const drawY = floorY - size;
+      ctx.save();
+      ctx.translate(this.x, drawY + size / 2);
+      ctx.drawImage(
+        this.specialImage,
+        col * FRAME_SIZE,
+        row * FRAME_SIZE,
+        FRAME_SIZE,
+        FRAME_SIZE,
+        -size / 2,
+        -size / 2,
+        size,
+        size
+      );
+      ctx.restore();
+      return;
+    }
 
     let row = 0;
     let col = 0;
@@ -624,9 +719,10 @@ function resizeCanvas(): void {
 resizeCanvas();
 window.addEventListener("resize", resizeCanvas);
 
-// Props: Christmas Tree & 3 Gift Boxes sitting on the bottom floor
+// Props: Christmas Tree, 3 Gift Boxes & Strawberry Parfait sitting on the bottom floor
 let showTree = true;
 let showGifts = true;
+let showParfait = true;
 let showSnow = true;
 
 const treeProp = new FloorProp("tree", "/props/tree.png", Math.max(160, stageWidth - 150), 215);
@@ -635,6 +731,7 @@ const giftProps: FloorProp[] = [
   new FloorProp("gift", "/props/gift_2.png", Math.max(130, stageWidth - 200), 62),
   new FloorProp("gift", "/props/gift_3.png", Math.max(210, stageWidth - 65), 56),
 ];
+const parfaitProp = new FloorProp("parfait", "/props/parfait.png", Math.max(120, stageWidth * 0.25), 76);
 
 // Characters standing on the bottom floor
 const pets: Pet[] = CHARACTER_SPECS.map((spec, idx) => {
@@ -709,6 +806,20 @@ canvas.addEventListener("pointerdown", (e) => {
       canvas.setPointerCapture(e.pointerId);
       return;
     }
+  }
+
+  // Check Strawberry Parfait
+  if (showParfait && parfaitProp.containsPoint(px, py, floorY)) {
+    draggedProp = parfaitProp;
+    dragStartX = px;
+    dragStartY = py;
+    lastPointerX = px;
+    lastPointerY = py;
+    pointerVelX = 0;
+    pointerVelY = 0;
+    didDragMove = false;
+    canvas.setPointerCapture(e.pointerId);
+    return;
   }
 
   // Check gift boxes
@@ -841,11 +952,14 @@ function applyPropRatios(ratios: PropPositions): void {
       }
     });
   }
+  if (typeof ratios.parfait_x_ratio === "number" && Number.isFinite(ratios.parfait_x_ratio)) {
+    parfaitProp.x = Math.max(40, Math.min(stageWidth - 40, ratios.parfait_x_ratio * stageWidth));
+  }
 }
 
 function flushPropPositionsIfSettled(): void {
   if (!propPositionsDirty || !IS_TAURI || stageWidth <= 0) return;
-  const allProps = [treeProp, ...giftProps];
+  const allProps = [treeProp, parfaitProp, ...giftProps];
   const anyMoving = allProps.some(
     (p) => p.dragging || p.heightAboveFloor > 0 || Math.abs(p.vx) > 0.5 || Math.abs(p.vy) > 0.5
   );
@@ -855,6 +969,7 @@ function flushPropPositionsIfSettled(): void {
   const positions: PropPositions = {
     tree_x_ratio: Math.max(0.02, Math.min(0.98, treeProp.x / stageWidth)),
     gift_x_ratios: giftProps.map((g) => Math.max(0.02, Math.min(0.98, g.x / stageWidth))),
+    parfait_x_ratio: Math.max(0.02, Math.min(0.98, parfaitProp.x / stageWidth)),
   };
   savedPropRatios = positions;
   void safeInvoke("save_prop_positions", { positions });
@@ -895,7 +1010,7 @@ if (IS_TAURI) {
     }
   });
 
-  void listen<{ id: "tree" | "gifts" | "snow"; enabled: boolean }>("tray-toggle-prop", (event) => {
+  void listen<{ id: "tree" | "gifts" | "parfait" | "snow"; enabled: boolean }>("tray-toggle-prop", (event) => {
     const { id, enabled } = event.payload;
     if (id === "tree") {
       showTree = enabled;
@@ -910,6 +1025,13 @@ if (IS_TAURI) {
           g.heightAboveFloor = 100 + idx * 35;
           g.vy = 0;
         });
+      }
+    } else if (id === "parfait") {
+      showParfait = enabled;
+      if (enabled) {
+        parfaitProp.heightAboveFloor = 130;
+        parfaitProp.vy = 0;
+        parfaitProp.vx = 0;
       }
     } else if (id === "snow") {
       showSnow = enabled;
@@ -966,6 +1088,7 @@ if (IS_TAURI) {
       if (initial.props) {
         if (typeof initial.props.tree === "boolean") showTree = initial.props.tree;
         if (typeof initial.props.gifts === "boolean") showGifts = initial.props.gifts;
+        if (typeof initial.props.parfait === "boolean") showParfait = initial.props.parfait;
         if (typeof initial.props.snow === "boolean") showSnow = initial.props.snow;
       }
       if (typeof initial.power_saver === "boolean") {
@@ -998,6 +1121,9 @@ function syncHitRects(now: number): void {
     for (const g of giftProps) {
       if (g.loaded) rects.push(g.getHitRect(floorY));
     }
+  }
+  if (showParfait && parfaitProp.loaded) {
+    rects.push(parfaitProp.getHitRect(floorY));
   }
   for (const pet of pets) {
     if (pet.enabled) {
@@ -1100,9 +1226,34 @@ function tick(now: number): void {
     }
   }
 
+  // Draw Strawberry Parfait on the bottom floor
+  if (showParfait) {
+    parfaitProp.update(dt, stageWidth);
+    parfaitProp.draw(ctx, floorY);
+  }
+
   // Update & draw characters on the bottom floor with gravity
   for (const pet of pets) {
     pet.update(dt, stageWidth);
+  }
+
+  // If Rakko touches the Strawberry Parfait on the floor, consume it & play his special eating motion!
+  if (showParfait && parfaitProp.loaded && !parfaitProp.dragging && parfaitProp.heightAboveFloor <= 4) {
+    const rakko = pets.find((p) => p.spec.id === "rakko");
+    if (
+      rakko &&
+      rakko.enabled &&
+      rakko.specialLoaded &&
+      rakko.state !== "drag" &&
+      rakko.state !== "eat_parfait" &&
+      rakko.heightAboveFloor <= 12 &&
+      Math.abs(rakko.x - parfaitProp.x) <= 44
+    ) {
+      showParfait = false;
+      void safeInvoke("set_prop_enabled", { id: "parfait", enabled: false });
+      rakko.startEatingParfait(parfaitProp.x);
+      spawnSparkles(parfaitProp.x, floorY - 60, 5);
+    }
   }
   const drawOrder = [...pets].sort((a, b) => a.heightAboveFloor - b.heightAboveFloor);
   for (const pet of drawOrder) {

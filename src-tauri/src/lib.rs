@@ -60,12 +60,15 @@ struct AppState {
     hit_rects: Arc<Mutex<Vec<HitRect>>>,
     is_dragging: Arc<AtomicBool>,
     settings: Arc<Mutex<AppSettings>>,
+    prop_menu_items: Arc<Mutex<HashMap<String, CheckMenuItem<tauri::Wry>>>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PropPositions {
     tree_x_ratio: f64,
     gift_x_ratios: Vec<f64>,
+    #[serde(default)]
+    parfait_x_ratio: Option<f64>,
 }
 
 const CHARACTER_IDS: [&str; 7] = [
@@ -77,7 +80,7 @@ const CHARACTER_IDS: [&str; 7] = [
     "kani",
     "rakko",
 ];
-const PROP_IDS: [&str; 3] = ["tree", "gifts", "snow"];
+const PROP_IDS: [&str; 4] = ["tree", "gifts", "snow", "parfait"];
 
 fn default_true() -> bool {
     true
@@ -440,6 +443,18 @@ fn save_prop_positions(app: AppHandle, state: State<'_, AppState>, positions: Pr
     });
 }
 
+#[tauri::command]
+fn set_prop_enabled(app: AppHandle, state: State<'_, AppState>, id: String, enabled: bool) {
+    update_settings(&app, &state.settings, |s| {
+        s.props.insert(id.clone(), enabled);
+    });
+    if let Ok(items) = state.prop_menu_items.lock() {
+        if let Some(item) = items.get(&id) {
+            let _ = item.set_checked(enabled);
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let hit_rects = Arc::new(Mutex::new(Vec::<HitRect>::new()));
@@ -448,11 +463,13 @@ pub fn run() {
     let selected_monitor: SelectedMonitorState = Arc::new(Mutex::new(None));
     let monitor_items: MonitorMenuState = Arc::new(Mutex::new(Vec::new()));
     let settings_state = Arc::new(Mutex::new(AppSettings::default()));
+    let prop_menu_items = Arc::new(Mutex::new(HashMap::new()));
 
     let state = AppState {
         hit_rects: hit_rects.clone(),
         is_dragging: is_dragging.clone(),
         settings: settings_state.clone(),
+        prop_menu_items: prop_menu_items.clone(),
     };
 
     let poll_rects = hit_rects.clone();
@@ -460,6 +477,7 @@ pub fn run() {
     let poll_dragging = is_dragging.clone();
     let tray_locked = locked_click_through.clone();
     let setup_settings = settings_state.clone();
+    let setup_prop_items = prop_menu_items.clone();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -477,7 +495,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             update_hit_rects,
             get_initial_state,
-            save_prop_positions
+            save_prop_positions,
+            set_prop_enabled
         ])
         .setup(move |app| {
             // On macOS, run as an Accessory app so it lives cleanly in the menu bar without cluttering the Dock
@@ -610,13 +629,21 @@ pub fn run() {
 
             let prop_tree = CheckMenuItem::with_id(app, "prop_tree", "크리스마스 트리", true, initial_settings.is_prop_enabled("tree"), None::<&str>)?;
             let prop_gifts = CheckMenuItem::with_id(app, "prop_gifts", "선물 상자", true, initial_settings.is_prop_enabled("gifts"), None::<&str>)?;
+            let prop_parfait = CheckMenuItem::with_id(app, "prop_parfait", "딸기 파르페", true, initial_settings.is_prop_enabled("parfait"), None::<&str>)?;
             let prop_snow = CheckMenuItem::with_id(app, "prop_snow", "눈 내리기", true, initial_settings.is_prop_enabled("snow"), None::<&str>)?;
+
+            if let Ok(mut map) = setup_prop_items.lock() {
+                map.insert("tree".to_string(), prop_tree.clone());
+                map.insert("gifts".to_string(), prop_gifts.clone());
+                map.insert("parfait".to_string(), prop_parfait.clone());
+                map.insert("snow".to_string(), prop_snow.clone());
+            }
 
             let prop_submenu = Submenu::with_items(
                 app,
                 "장식 선택",
                 true,
-                &[&prop_tree, &prop_gifts, &prop_snow],
+                &[&prop_tree, &prop_gifts, &prop_parfait, &prop_snow],
             )?;
 
             let screen_submenu = Submenu::new(app, "화면 선택", true)?;
@@ -776,6 +803,7 @@ pub fn run() {
             let c_rakko = char_rakko.clone();
             let p_tree = prop_tree.clone();
             let p_gifts = prop_gifts.clone();
+            let p_parfait = prop_parfait.clone();
             let p_snow = prop_snow.clone();
             let pin_item = toggle_pin.clone();
             let click_item = toggle_click_through.clone();
@@ -872,6 +900,15 @@ pub fn run() {
                             });
                             if let Some(w) = app.get_webview_window("main") {
                                 let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "gifts", "enabled": enabled }));
+                            }
+                        }
+                        "prop_parfait" => {
+                            let enabled = p_parfait.is_checked().unwrap_or(true);
+                            update_settings(app, &menu_settings, |s| {
+                                s.props.insert("parfait".to_string(), enabled);
+                            });
+                            if let Some(w) = app.get_webview_window("main") {
+                                let _ = w.emit("tray-toggle-prop", serde_json::json!({ "id": "parfait", "enabled": enabled }));
                             }
                         }
                         "prop_snow" => {
