@@ -26,6 +26,7 @@ interface CharacterSpec {
   gravity: number;
   jumpChance: number;
   scale: number;
+  headTopRatio?: number;
   quotes: [string, string, string];
 }
 
@@ -59,7 +60,8 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 340,
     gravity: 920,
     jumpChance: 0.34,
-    scale: 1.0,
+    // Canon baseline: smallest & roundest of the trio
+    scale: 0.96,
     quotes: ["와... 와아...!", "이야다...!", "선물... 우와아~!"],
   },
   {
@@ -70,7 +72,8 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 365,
     gravity: 930,
     jumpChance: 0.38,
-    scale: 1.02,
+    // Same face size as Chiikawa, slightly taller with cat ears
+    scale: 1.0,
     quotes: ["어떻게든 될 거야!", "메리 크리스마스야!", "같이 선물을 열어볼까?"],
   },
   {
@@ -82,7 +85,8 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 430,
     gravity: 960,
     jumpChance: 0.48,
-    scale: 1.05,
+    // Slightly bigger face/body than Chiikawa & Hachiware (also compensates for floppy ears)
+    scale: 1.04,
     quotes: ["야하!!", "우라라라라!!", "하아? 프리이~!"],
   },
   {
@@ -93,7 +97,8 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 355,
     gravity: 920,
     jumpChance: 0.32,
-    scale: 1.02,
+    // Compensate for wide lion mane so face matches Chiikawa-tribe standard size
+    scale: 1.08,
     quotes: ["열심히 하겠습니다!", "오늘도 화이팅이에요!", "산타 아르바이트 중!"],
   },
   {
@@ -104,7 +109,9 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 390,
     gravity: 800, // Slightly floatier flying-squirrel gravity!
     jumpChance: 0.42,
-    scale: 1.04,
+    // Compensate for huge fluffy tail so face matches Chiikawa-tribe standard size
+    scale: 1.16,
+    headTopRatio: 0.8,
     quotes: ["날 귀여워해 줘!", "선물 전부 내 거야!", "봐봐, 나 귀엽지?"],
   },
   {
@@ -115,7 +122,8 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 345,
     gravity: 910,
     jumpChance: 0.35,
-    scale: 1.01,
+    // Compensate for crab-claw headband height so face matches Chiikawa-tribe standard size
+    scale: 1.03,
     quotes: ["어서 오세요~!", "이 책 재밌어요!", "같이 놀아요~!"],
   },
   {
@@ -127,7 +135,9 @@ const CHARACTER_SPECS: CharacterSpec[] = [
     jumpPower: 385,
     gravity: 930,
     jumpChance: 0.36,
-    scale: 1.04,
+    // Official anime/manga sheets show Rakko's core head/body is ~1.00-1.05x of Chiikawa/Hachiware
+    // (spiky fur already fills the sprite cell generously, so 0.98 matches canon head size)
+    scale: 0.98,
     quotes: ["일격에 끝내지.", "딸기 파르페... 최고군.", "긴장을 늦추지 마라!"],
   },
 ];
@@ -622,8 +632,14 @@ class Pet {
       ctx.fill();
       ctx.restore();
 
-      // Match Rap Usagi's body size to Santa Usagi (upright ears take ~19% of cell height)
-      const renderSize = this.state === "rap" ? size * 1.19 : size;
+      // Match special-sprite face/body size to normal Santa sprite
+      // (Rap Usagi's upright ears and Parfait Rakko's parfait glass reduce head fill in their cells)
+      const renderSize =
+        this.state === "rap"
+          ? size * 1.11
+          : this.state === "eat_parfait"
+          ? size * 1.05
+          : size;
       const drawY = floorY - renderSize + hopY;
       ctx.save();
       ctx.translate(this.x, drawY + renderSize / 2);
@@ -727,8 +743,13 @@ class Pet {
     const radius = 12;
 
     const size = this.drawSize;
-    const headTopY =
-      floorY - this.heightAboveFloor - size * (this.state === "rap" ? 1.04 : 0.86);
+    const headTopRatio =
+      this.state === "rap"
+        ? 0.99
+        : this.state === "eat_parfait"
+        ? 0.91
+        : this.spec.headTopRatio ?? 0.86;
+    const headTopY = floorY - this.heightAboveFloor - size * headTopRatio;
 
     const cx = Math.max(bubbleW / 2 + 8, Math.min(canvasWidth - bubbleW / 2 - 8, this.x));
     const bubbleBottom = Math.max(bubbleH + 8, headTopY - 8);
