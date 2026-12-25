@@ -204,6 +204,15 @@ where
 fn sync_autostart_on_launch(app: &AppHandle, settings: &AppSettings) -> bool {
     let autolaunch = app.autolaunch();
 
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe()
+        .map(|p| updater::is_macos_app_translocated(&p))
+        .unwrap_or(false)
+    {
+        // Do not overwrite LaunchAgent with an ephemeral AppTranslocation path.
+        return autolaunch.is_enabled().unwrap_or(false);
+    }
+
     if settings.autostart {
         // Re-enable on launch so portable builds moved to a new folder update their startup path.
         if let Err(err) = autolaunch.enable() {
@@ -1059,6 +1068,25 @@ pub fn run() {
                         "toggle_autostart" => {
                             let desired = autostart_item.is_checked().unwrap_or(true);
                             let autolaunch = app.autolaunch();
+
+                            #[cfg(target_os = "macos")]
+                            if desired
+                                && std::env::current_exe()
+                                    .map(|p| updater::is_macos_app_translocated(&p))
+                                    .unwrap_or(false)
+                            {
+                                let actual = autolaunch.is_enabled().unwrap_or(false);
+                                let _ = autostart_item.set_checked(actual);
+                                if let Some(w) = app.get_webview_window("main") {
+                                    let _ = w.emit(
+                                        "tray-notify",
+                                        "앱을 응용 프로그램 폴더로 옮긴 뒤 자동 실행을 켜주세요!"
+                                            .to_string(),
+                                    );
+                                }
+                                return;
+                            }
+
                             let result = if desired {
                                 autolaunch.enable()
                             } else {

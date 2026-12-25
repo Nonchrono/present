@@ -3,7 +3,7 @@ use serde::Deserialize;
 use std::fs;
 use std::io::Write;
 #[cfg(target_os = "macos")]
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -95,6 +95,39 @@ pub fn check_and_apply_update(app: AppHandle, silent_if_latest: bool) {
             return;
         };
 
+        #[cfg(target_os = "macos")]
+        {
+            match check_macos_update_target() {
+                Ok(_) => {}
+                Err(MacosUpdateBlock::Translocated) => {
+                    notify_ui(
+                        &app,
+                        &format!(
+                            "v{} 업데이트가 있어요! 앱을 응용 프로그램 폴더로 옮긴 뒤 실행해 주세요",
+                            latest_ver
+                        ),
+                    );
+                    return;
+                }
+                Err(MacosUpdateBlock::NotWritable) => {
+                    notify_ui(
+                        &app,
+                        &format!(
+                            "v{} 업데이트가 있어요! 쓰기 가능한 폴더로 옮긴 뒤 업데이트해 주세요",
+                            latest_ver
+                        ),
+                    );
+                    return;
+                }
+                Err(MacosUpdateBlock::NotInAppBundle) => {
+                    if !silent_if_latest {
+                        notify_ui(&app, "앱 번들(.app)에서 실행 중일 때만 자동 업데이트돼요");
+                    }
+                    return;
+                }
+            }
+        }
+
         notify_ui(&app, &format!("v{} 업데이트 다운로드 중!", latest_ver));
 
         let bytes = match client
@@ -164,8 +197,20 @@ fn apply_downloaded_update(app: &AppHandle, bytes: &[u8]) -> Result<(), String> 
 }
 
 #[cfg(target_os = "macos")]
-fn find_macos_app_bundle(exe: &PathBuf) -> Option<PathBuf> {
-    let mut cur = exe.as_path();
+pub(crate) fn is_macos_app_translocated(exe: &Path) -> bool {
+    exe.to_string_lossy().contains("/AppTranslocation/")
+}
+
+#[cfg(target_os = "macos")]
+enum MacosUpdateBlock {
+    Translocated,
+    NotInAppBundle,
+    NotWritable,
+}
+
+#[cfg(target_os = "macos")]
+fn find_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let mut cur = exe;
     while let Some(parent) = cur.parent() {
         if parent.extension().and_then(|s| s.to_str()) == Some("app") {
             return Some(parent.to_path_buf());
@@ -176,10 +221,36 @@ fn find_macos_app_bundle(exe: &PathBuf) -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
+fn check_macos_update_target() -> Result<PathBuf, MacosUpdateBlock> {
+    let current_exe = std::env::current_exe().map_err(|_| MacosUpdateBlock::NotInAppBundle)?;
+    if is_macos_app_translocated(&current_exe) {
+        return Err(MacosUpdateBlock::Translocated);
+    }
+    let app_bundle =
+        find_macos_app_bundle(&current_exe).ok_or(MacosUpdateBlock::NotInAppBundle)?;
+    let parent_dir = app_bundle.parent().ok_or(MacosUpdateBlock::NotWritable)?;
+
+    let probe = parent_dir.join(format!(".present_update_probe_{}", std::process::id()));
+    match fs::File::create(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            Ok(app_bundle)
+        }
+        Err(_) => Err(MacosUpdateBlock::NotWritable),
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn apply_downloaded_update(app: &AppHandle, bytes: &[u8]) -> Result<(), String> {
-    let current_exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let app_bundle = find_macos_app_bundle(&current_exe)
-        .ok_or_else(|| "Not running inside a .app bundle".to_string())?;
+    let app_bundle = check_macos_update_target().map_err(|reason| match reason {
+        MacosUpdateBlock::Translocated => {
+            "App is running under macOS App Translocation (read-only)".to_string()
+        }
+        MacosUpdateBlock::NotInAppBundle => "Not running inside a .app bundle".to_string(),
+        MacosUpdateBlock::NotWritable => {
+            "Target directory for .app bundle is not writable".to_string()
+        }
+    })?;
 
     let tmp_dir = std::env::temp_dir().join("present_update_stage");
     let _ = fs::remove_dir_all(&tmp_dir);
@@ -213,15 +284,46 @@ fn apply_downloaded_update(app: &AppHandle, bytes: &[u8]) -> Result<(), String> 
     notify_ui(app, "업데이트 완료! 재시작할게요~");
     std::thread::sleep(std::time::Duration::from_millis(700));
 
-    let script = format!(
-        "sleep 1.2 && rm -rf \"{cur}\" && mv \"{new}\" \"{cur}\" && xattr -cr \"{cur}\" 2>/dev/null || true; open -n \"{cur}\"; rm -rf \"{tmp}\"",
-        cur = app_bundle.display(),
-        new = new_app.display(),
-        tmp = tmp_dir.display()
-    );
+    let pid = std::process::id().to_string();
+    let script = r#"
+PID="$1"
+CUR="$2"
+NEW="$3"
+TMP="$4"
+BACKUP="${CUR}.old_backup"
+
+i=0
+while kill -0 "$PID" 2>/dev/null && [ "$i" -lt 50 ]; do
+    sleep 0.2
+    i=$((i + 1))
+done
+sleep 0.3
+
+rm -rf "$BACKUP" 2>/dev/null || true
+if mv "$CUR" "$BACKUP"; then
+    if /usr/bin/ditto "$NEW" "$CUR"; then
+        xattr -cr "$CUR" 2>/dev/null || true
+        rm -rf "$BACKUP" 2>/dev/null || true
+    else
+        rm -rf "$CUR" 2>/dev/null || true
+        mv "$BACKUP" "$CUR" 2>/dev/null || true
+    fi
+fi
+
+open -n "$CUR"
+rm -rf "$TMP" 2>/dev/null || true
+"#;
 
     Command::new("/bin/sh")
-        .args(["-c", &script])
+        .args([
+            "-c",
+            script,
+            "present-updater",
+            &pid,
+            &app_bundle.to_string_lossy(),
+            &new_app.to_string_lossy(),
+            &tmp_dir.to_string_lossy(),
+        ])
         .spawn()
         .map_err(|e| e.to_string())?;
 
